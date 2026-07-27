@@ -70,7 +70,11 @@ from backend.app.services.http_safety import UnsafeUrlError, _TrustedRedirectHan
 from backend.app.services.paper_tools import PaperToolbox
 from backend.app.services.research_tools import _arxiv_discovery_terms
 from backend.app.services.research import ResearchExecutor
-from backend.app.services.sources.arxiv import build_query
+from backend.app.services.sources.arxiv import (
+    ArxivRateLimitError,
+    ArxivUpstreamError,
+    build_query,
+)
 from backend.app.services.sources.usenix import _detail_to_paper
 from backend.app.services.search import answer_question, build_graph, search_wiki
 from backend.app.services.conversations import (
@@ -821,6 +825,34 @@ def test_api_ingest_does_not_deduplicate_matching_titles(api_client, monkeypatch
     assert data["queued_count"] == 2
     assert data["active_count"] == 0
     assert len(data["paper_ids"]) == 2
+
+
+def test_api_ingest_arxiv_rate_limit_surfaces_retryable_detail(api_client, monkeypatch):
+    monkeypatch.setattr(
+        "backend.app.api.routers.ingest.fetch_arxiv_papers",
+        lambda categories, keywords, max_results: (_ for _ in ()).throw(
+            ArxivRateLimitError("arXiv rate limit reached; please retry in a moment.")
+        ),
+    )
+
+    response = api_client.post("/api/ingest/arxiv", json={"categories": ["cs.AI"], "keywords": ["LLM"], "max_results": 2})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "arXiv rate limit reached; please retry in a moment."
+
+
+def test_api_ingest_arxiv_upstream_failure_surfaces_detail(api_client, monkeypatch):
+    monkeypatch.setattr(
+        "backend.app.api.routers.ingest.fetch_arxiv_papers",
+        lambda categories, keywords, max_results: (_ for _ in ()).throw(
+            ArxivUpstreamError("arXiv network request failed")
+        ),
+    )
+
+    response = api_client.post("/api/ingest/arxiv", json={"categories": ["cs.AI"], "keywords": ["LLM"], "max_results": 2})
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "arXiv network request failed"
 
 
 def test_api_document_parse_only_enqueues_idempotent_background_work(api_client):

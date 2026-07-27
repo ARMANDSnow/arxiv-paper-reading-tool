@@ -1,4 +1,4 @@
-import { Filter, Loader2, RefreshCw, Search, Upload } from "lucide-react"
+﻿import { Filter, Loader2, RefreshCw, Search, Upload } from "lucide-react"
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react"
 import { useSearchParams } from "react-router"
 import { toast } from "sonner"
@@ -106,8 +106,9 @@ export function PapersPage() {
             max_results: SOURCE_INGEST_MAX_RESULTS,
           })
       toast.success(`已导入 ${result.count} 篇论文，其中 ${result.queued_count} 篇已进入后台加工。`)
-    } catch {
-      toast.warning("论文导入失败，请确认会议年份、来源页面和网络连接。")
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "论文导入失败，请稍后重试。"
+      toast.warning(message)
     }
   }
 

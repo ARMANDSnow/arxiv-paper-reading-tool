@@ -1,9 +1,12 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Callable, TypeVar
 
 from ..db.connection import connect
+from ..research_workflow import topic_downstream_step_keys
+from ..repositories.workspaces import workspace_context
 from ..repositories.research_data import (
     assert_safe_research_payload,
     authorize_budget_item,
@@ -70,6 +73,28 @@ from .research_tools import (
 
 ModelT = TypeVar("ModelT", bound=StrictResearchModel)
 
+StepHandler = Callable[[dict[str, Any], ToolContext], dict[str, Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class TopicAgentObservation:
+    workspace_paper_count: int
+    artifact_counts: dict[str, int]
+    paper_stage_counts: dict[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class TopicAgentPlan:
+    requested_step_key: str
+    selected_step_key: str
+    selected_capability: str
+    reasoning: str
+    planned_sequence: tuple[str, ...]
+    available_capabilities: tuple[str, ...] = ()
+    planned_tool_calls: tuple[str, ...] = ()
+    execution_mode: str = "execute"
+    short_circuit_result: dict[str, Any] | None = None
+
 
 def _valid_arxiv_categories(categories: list[str]) -> list[str]:
     return [
@@ -98,14 +123,296 @@ class TopicResearchPipeline:
         self.report_generator = ResearchReportGenerator(structured_model)
         self.tools = tools or build_research_tool_registry()
 
+    def _agent_handlers(self) -> dict[str, tuple[str, dict[str, StepHandler]]]:
+        return {
+            "research_manager": (
+                "research_agent",
+                {
+                    "brief": self._brief,
+                    "query_planning": self._query_planning,
+                },
+            ),
+            "paper_collection_agent": (
+                "collection_agent",
+                {
+                    "local_search": self._local_search,
+                    "arxiv_search": self._arxiv_search,
+                    "dedup_import": self._dedup_import,
+                    "screening": self._screening,
+                    "fulltext_acquisition": self._fulltext,
+                    "reading": self._reading,
+                    "extraction": self._extraction,
+                    "finalize_dataset": self._finalize,
+                },
+            ),
+            "synthesis_agent": (
+                "synthesis_agent",
+                {
+                    "synthesis_planning": self._synthesis_planning,
+                    "comparison_matrix": self._comparison_matrix,
+                    "cross_paper_claims": self._cross_paper_claims,
+                    "citation_registry": self._citation_registry,
+                    "citation_verification": self._citation_verification,
+                    "report_generation": self._report_generation,
+                    "finalize_cited_report": self._finalize_cited_report,
+                },
+            ),
+        }
+
+    @staticmethod
+    def _agent_capability_catalog(agent_tag: str) -> dict[str, tuple[str, tuple[str, ...]]]:
+        if agent_tag == "research_agent":
+            return {
+                "brief": ("build_research_brief", ("llm.build_brief",)),
+                "query_planning": ("plan_search_queries", ("llm.plan_queries",)),
+            }
+        if agent_tag == "collection_agent":
+            return {
+                "local_search": ("search_workspace_library", ("tool.local_paper_search",)),
+                "arxiv_search": ("search_external_arxiv", ("tool.arxiv_search",)),
+                "dedup_import": ("merge_and_import_candidates", ("tool.deduplicated_import",)),
+                "screening": ("screen_candidate_papers", ("llm.screen_candidates",)),
+                "fulltext_acquisition": ("acquire_fulltext", ("tool.fetch_document", "tool.parse_document")),
+                "reading": ("read_supporting_evidence", ("tool.chunk_search", "tool.open_evidence")),
+                "extraction": ("extract_paper_briefs", ("llm.extract_paper_brief",)),
+                "finalize_dataset": ("finalize_research_dataset", ()),
+            }
+        return {
+            "synthesis_planning": ("plan_synthesis", ("llm.plan_synthesis",)),
+            "comparison_matrix": ("build_comparison_matrix", ("llm.build_comparison_matrix",)),
+            "cross_paper_claims": ("generate_cross_paper_claims", ("llm.generate_claims",)),
+            "citation_registry": ("register_citations", ("db.create_citation_registry",)),
+            "citation_verification": ("verify_citations", ("service.verify_citations",)),
+            "report_generation": ("generate_report", ("llm.generate_report",)),
+            "finalize_cited_report": ("finalize_report", ()),
+        }
+
+    @staticmethod
+    def _next_agent_step(step_key: str, handlers: dict[str, StepHandler]) -> str | None:
+        ordered = list(handlers.keys())
+        try:
+            index = ordered.index(step_key)
+        except ValueError:
+            return None
+        return ordered[index + 1] if index + 1 < len(ordered) else None
+
+    @staticmethod
+    def _agent_step_summary(
+        *,
+        agent_tag: str,
+        step_key: str,
+        handlers: dict[str, StepHandler],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        enriched = dict(result)
+        enriched.setdefault("agent_route", agent_tag)
+        enriched.setdefault("agent_step_key", step_key)
+        enriched.setdefault("available_steps", list(handlers.keys()))
+        next_step = TopicResearchPipeline._next_agent_step(step_key, handlers)
+        if next_step is not None:
+            enriched.setdefault("next_suggested_step", next_step)
+        if enriched.get("skip_step_keys"):
+            enriched.setdefault("agent_next_action", "skip_downstream")
+        elif next_step is not None:
+            enriched.setdefault("agent_next_action", f"continue_to:{next_step}")
+        else:
+            enriched.setdefault("agent_next_action", "agent_complete")
+        return enriched
+
+    @staticmethod
+    def _observe_agent_state(context: ToolContext) -> TopicAgentObservation:
+        with connect() as conn:
+            artifacts = list_artifacts(conn, context.run_id, context.user_id)
+            papers = list_run_papers(conn, context.run_id, context.user_id)
+        artifact_counts: dict[str, int] = {}
+        for artifact in artifacts:
+            artifact_type = str(artifact.get("artifact_type") or "")
+            artifact_counts[artifact_type] = artifact_counts.get(artifact_type, 0) + 1
+        paper_stage_counts: dict[str, int] = {}
+        for paper in papers:
+            stage = str(paper.get("stage") or "")
+            paper_stage_counts[stage] = paper_stage_counts.get(stage, 0) + 1
+        return TopicAgentObservation(
+            workspace_paper_count=len(context.workspace_paper_ids or ()),
+            artifact_counts=artifact_counts,
+            paper_stage_counts=paper_stage_counts,
+        )
+
+    @staticmethod
+    def _plan_agent_step(
+        *,
+        agent_tag: str,
+        requested_step_key: str,
+        handlers: dict[str, StepHandler],
+        observation: TopicAgentObservation,
+    ) -> TopicAgentPlan:
+        available = list(handlers.keys())
+        capability_catalog = TopicResearchPipeline._agent_capability_catalog(agent_tag)
+        reasoning = "Follow the requested workflow step."
+        short_circuit_result: dict[str, Any] | None = None
+        selected_step_key = requested_step_key
+        selected_capability = capability_catalog.get(requested_step_key, (requested_step_key, ()))[0]
+        planned_tool_calls = capability_catalog.get(requested_step_key, ("", ()))[1]
+        if agent_tag == "research_agent":
+            has_brief = observation.artifact_counts.get("research_brief", 0) > 0
+            has_queries = observation.artifact_counts.get("search_queries", 0) > 0
+            if requested_step_key == "query_planning" and not has_brief:
+                selected_step_key = "brief"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "The requested query planning step is missing its brief prerequisite, so the agent reroutes to build the brief first."
+            elif requested_step_key == "brief" and has_brief and not has_queries:
+                selected_step_key = "query_planning"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "The brief already exists, so the agent advances to search planning instead of repeating the same capability."
+            elif not has_brief:
+                reasoning = "Research brief is missing, so the agent should establish the brief first."
+            elif observation.artifact_counts.get("search_queries", 0) < 1:
+                reasoning = "Search queries are missing, so the agent should plan retrieval next."
+            else:
+                reasoning = "Research framing artifacts already exist; continue with the requested manager step."
+        elif agent_tag == "collection_agent":
+            local_candidates = observation.artifact_counts.get("candidate_papers", 0)
+            selected_papers = observation.paper_stage_counts.get("selected", 0)
+            fulltext_ready = observation.paper_stage_counts.get("fulltext_ready", 0)
+            read_papers = observation.paper_stage_counts.get("read", 0)
+            extracted = observation.artifact_counts.get("paper_brief", 0)
+            if requested_step_key == "arxiv_search" and local_candidates < 1:
+                selected_step_key = "local_search"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "The agent reroutes external search to workspace search first, because no local candidate artifact exists yet."
+            elif requested_step_key == "arxiv_search" and local_candidates > 0:
+                reasoning = "Local candidates already exist; external search becomes optional and the agent can short-circuit this step."
+                selected_capability = "skip_optional_external_search"
+                planned_tool_calls = ()
+                short_circuit_result = {
+                    "candidate_count": 0,
+                    "degraded": True,
+                    "continued_with_local_candidates": True,
+                    "warnings": ["Local candidates already exist, so the agent skipped optional arXiv expansion for this run."],
+                    "agent_decision": "skip_optional_arxiv_search",
+                    "skip_step_keys": ["arxiv_search"],
+                }
+            elif requested_step_key == "dedup_import" and local_candidates < 1:
+                selected_step_key = "local_search"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Import cannot proceed without candidates, so the agent reroutes to local search to gather candidates first."
+            elif requested_step_key == "screening" and local_candidates < 1:
+                selected_step_key = "local_search"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Screening has no candidates yet, so the agent reroutes to workspace search first."
+            elif requested_step_key in {"fulltext_acquisition", "reading", "extraction", "finalize_dataset"} and selected_papers < 1:
+                reasoning = "No screened papers are selected, so the collection agent should be ready to stop downstream work."
+                selected_capability = "stop_without_selected_papers"
+                planned_tool_calls = ()
+                short_circuit_result = {
+                    "skip_step_keys": topic_downstream_step_keys("screening"),
+                    "warnings": ["No selected papers are available, so downstream full-text and reading work was skipped."],
+                    "agent_decision": "stop_without_selected_papers",
+                }
+            elif requested_step_key in {"reading", "extraction", "finalize_dataset"} and fulltext_ready < 1 and selected_papers > 0:
+                selected_step_key = "fulltext_acquisition"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Reading cannot proceed without full text, so the agent reroutes to acquire full text first."
+            elif requested_step_key in {"extraction", "finalize_dataset"} and read_papers < 1 and fulltext_ready > 0:
+                selected_step_key = "reading"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Extraction needs read-stage evidence, so the agent reroutes to reading first."
+            elif requested_step_key == "finalize_dataset" and extracted < 1 and read_papers > 0:
+                selected_step_key = "extraction"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Dataset finalization needs paper briefs, so the agent reroutes to extraction first."
+            elif requested_step_key == "finalize_dataset" and extracted < 1:
+                reasoning = "No paper briefs exist yet, so dataset finalization may become a no-op."
+                selected_capability = "stop_without_extractions"
+                planned_tool_calls = ()
+                short_circuit_result = {
+                    "skip_step_keys": topic_downstream_step_keys("extraction"),
+                    "warnings": ["No paper briefs were extracted, so dataset finalization was skipped."],
+                    "agent_decision": "stop_without_extractions",
+                }
+            else:
+                reasoning = "Collection evidence is available; continue with the requested retrieval or reading step."
+        elif agent_tag == "synthesis_agent":
+            extracted = observation.artifact_counts.get("paper_brief", 0)
+            has_plan = observation.artifact_counts.get("synthesis_plan", 0) > 0
+            has_matrix = observation.artifact_counts.get("comparison_matrix", 0) > 0
+            has_claims = observation.artifact_counts.get("synthesis_claims", 0) > 0
+            has_registry = observation.artifact_counts.get("citation_registry", 0) > 0
+            has_validation = observation.artifact_counts.get("citation_validation_result", 0) > 0
+            reports = observation.artifact_counts.get("research_report", 0)
+            if extracted < 1:
+                reasoning = "No extracted paper briefs are available, so synthesis should expect an early stop."
+                selected_capability = "stop_without_paper_briefs"
+                planned_tool_calls = ()
+                short_circuit_result = {
+                    "skip_step_keys": topic_downstream_step_keys("synthesis_planning"),
+                    "warnings": ["No extracted paper briefs are available, so synthesis and report generation were skipped."],
+                    "agent_decision": "stop_without_paper_briefs",
+                }
+            elif requested_step_key in {"comparison_matrix", "cross_paper_claims", "citation_registry", "citation_verification", "report_generation", "finalize_cited_report"} and not has_plan:
+                selected_step_key = "synthesis_planning"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Synthesis planning is missing, so the agent reroutes to build the synthesis plan first."
+            elif requested_step_key in {"cross_paper_claims", "citation_registry", "citation_verification", "report_generation", "finalize_cited_report"} and not has_matrix:
+                selected_step_key = "comparison_matrix"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "The comparison matrix is missing, so the agent reroutes to construct it before higher-level synthesis."
+            elif requested_step_key in {"citation_registry", "citation_verification", "report_generation", "finalize_cited_report"} and not has_claims:
+                selected_step_key = "cross_paper_claims"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Cross-paper claims are missing, so the agent reroutes to generate them before citation work."
+            elif requested_step_key in {"citation_verification", "report_generation", "finalize_cited_report"} and not has_registry:
+                selected_step_key = "citation_registry"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Citation registry is missing, so the agent reroutes to register citations first."
+            elif requested_step_key in {"report_generation", "finalize_cited_report"} and not has_validation:
+                selected_step_key = "citation_verification"
+                selected_capability, planned_tool_calls = capability_catalog[selected_step_key]
+                reasoning = "Citation validation is missing, so the agent reroutes to verify citations before report generation."
+            elif requested_step_key == "report_generation" and reports > 0:
+                reasoning = "A report artifact already exists; regenerate only if the latest citation state requires it."
+            else:
+                reasoning = "Synthesis artifacts are available; continue with the requested synthesis step."
+        try:
+            index = available.index(selected_step_key)
+        except ValueError:
+            index = 0
+        planned_sequence = tuple(available[index:])
+        return TopicAgentPlan(
+            requested_step_key=requested_step_key,
+            selected_step_key=selected_step_key,
+            selected_capability=selected_capability,
+            reasoning=reasoning,
+            planned_sequence=planned_sequence,
+            available_capabilities=tuple(item[0] for item in capability_catalog.values()),
+            planned_tool_calls=tuple(planned_tool_calls),
+            execution_mode="short_circuit" if short_circuit_result is not None else ("reroute_execute" if selected_step_key != requested_step_key else "execute"),
+            short_circuit_result=short_circuit_result,
+        )
+
     def handle(self, step: dict[str, Any]) -> dict[str, Any]:
         if not str(step.get("step_type", "")).startswith("topic."):
             raise ResearchStepError("unknown_topic_step", "未知的主题调研步骤。")
+        workspace_id: str | None = None
+        workspace_paper_ids: set[int] | None = None
         with connect() as conn:
             run = conn.execute(
-                "SELECT * FROM research_runs WHERE id = ? AND mode = 'topic'",
+                """
+                SELECT r.*, t.workspace_id
+                FROM research_runs r
+                LEFT JOIN chat_threads t ON t.id = r.thread_id
+                WHERE r.id = ? AND r.mode = 'topic'
+                """,
                 (str(step["run_id"]),),
             ).fetchone()
+            if run is not None and run["workspace_id"] is not None:
+                workspace_id = str(run["workspace_id"])
+                scoped = workspace_context(conn, workspace_id, int(run["user_id"]))
+                workspace_paper_ids = {
+                    int(item["paper_id"])
+                    for item in scoped.get("items", [])
+                    if item.get("paper_id") is not None
+                }
         if run is None:
             raise ResearchStepError("topic_run_not_found", "主题调研任务不存在或模式不匹配。")
         context = ToolContext(
@@ -114,31 +421,77 @@ class TopicResearchPipeline:
             user_id=int(run["user_id"]),
             worker_id=str(step["lease_owner"]),
             lease_generation=int(step["lease_generation"]),
+            workspace_id=workspace_id,
+            workspace_paper_ids=workspace_paper_ids,
         )
-        handlers: dict[str, Callable[[dict[str, Any], ToolContext], dict[str, Any]]] = {
-            "brief": self._brief,
-            "query_planning": self._query_planning,
-            "local_search": self._local_search,
-            "arxiv_search": self._arxiv_search,
-            "dedup_import": self._dedup_import,
-            "screening": self._screening,
-            "fulltext_acquisition": self._fulltext,
-            "reading": self._reading,
-            "extraction": self._extraction,
-            "finalize_dataset": self._finalize,
-            "synthesis_planning": self._synthesis_planning,
-            "comparison_matrix": self._comparison_matrix,
-            "cross_paper_claims": self._cross_paper_claims,
-            "citation_registry": self._citation_registry,
-            "citation_verification": self._citation_verification,
-            "report_generation": self._report_generation,
-            "finalize_cited_report": self._finalize_cited_report,
-        }
-        try:
-            handler = handlers[str(step["step_key"])]
-        except KeyError as exc:
-            raise ResearchStepError("unknown_topic_step", "未知的主题调研步骤。") from exc
-        return handler(step, context)
+        return self._dispatch_agent_step(step, context)
+
+    def _dispatch_agent_step(self, step: dict[str, Any], context: ToolContext) -> dict[str, Any]:
+        agent_name = str(step.get("agent_name") or "")
+        step_key = str(step["step_key"])
+        agent_entry = self._agent_handlers().get(agent_name)
+        if agent_entry is None:
+            for fallback_entry in self._agent_handlers().values():
+                if step_key in fallback_entry[1]:
+                    agent_entry = fallback_entry
+                    break
+        if agent_entry is None or step_key not in agent_entry[1]:
+            raise ResearchStepError("unknown_topic_step", "未知的主题调研步骤。")
+        agent_tag, handlers = agent_entry
+        before = self._observe_agent_state(context)
+        plan = self._plan_agent_step(
+            agent_tag=agent_tag,
+            requested_step_key=step_key,
+            handlers=handlers,
+            observation=before,
+        )
+        if plan.execution_mode == "short_circuit":
+            result = dict(plan.short_circuit_result or {})
+        else:
+            result = handlers[plan.selected_step_key](step, context)
+        after = self._observe_agent_state(context)
+        loop_trace = [
+            {
+                "phase": "observe",
+                "workspace_paper_count": before.workspace_paper_count,
+                "artifact_counts": before.artifact_counts,
+                "paper_stage_counts": before.paper_stage_counts,
+            },
+            {
+                "phase": "plan",
+                "requested_step_key": plan.requested_step_key,
+                "selected_step_key": plan.selected_step_key,
+                "selected_capability": plan.selected_capability,
+                "reasoning": plan.reasoning,
+                "planned_sequence": list(plan.planned_sequence),
+                "available_capabilities": list(plan.available_capabilities),
+                "planned_tool_calls": list(plan.planned_tool_calls),
+                "execution_mode": plan.execution_mode,
+            },
+            {
+                "phase": "reflect",
+                "workspace_paper_count": after.workspace_paper_count,
+                "artifact_counts": after.artifact_counts,
+                "paper_stage_counts": after.paper_stage_counts,
+            },
+        ]
+        result.setdefault("requested_step_key", plan.requested_step_key)
+        result.setdefault("selected_step_key", plan.selected_step_key)
+        result.setdefault("selected_capability", plan.selected_capability)
+        result.setdefault("agent_reasoning", plan.reasoning)
+        result.setdefault("planned_sequence", list(plan.planned_sequence))
+        result.setdefault("available_capabilities", list(plan.available_capabilities))
+        result.setdefault("planned_tool_calls", list(plan.planned_tool_calls))
+        result.setdefault("execution_mode", plan.execution_mode)
+        if plan.execution_mode == "reroute_execute":
+            result.setdefault("agent_decision", f"reroute_to:{plan.selected_step_key}")
+        result.setdefault("agent_loop_trace", loop_trace)
+        return self._agent_step_summary(
+            agent_tag=agent_tag,
+            step_key=plan.selected_step_key,
+            handlers=handlers,
+            result=result,
+        )
 
     def _model_call(
         self,
@@ -222,6 +575,10 @@ class TopicResearchPipeline:
     @staticmethod
     def _tool_summaries(items: list[ToolCallSummary]) -> list[dict[str, Any]]:
         return [item.model_dump(mode="json") for item in items]
+
+    @staticmethod
+    def _candidate_count(artifacts: list[dict[str, Any]]) -> int:
+        return sum(len(artifact.get("content", {}).get("items", [])) for artifact in artifacts)
 
     def _brief(self, step: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         key = "topic:research_brief:v1"
@@ -310,7 +667,19 @@ class TopicResearchPipeline:
                 content=candidates.model_dump(mode="json"),
                 idempotency_key=key,
             )
-        return {"artifact_id": artifact["id"], "candidate_count": local.count, "tool_calls": self._tool_summaries([summary])}
+        skip_step_keys: list[str] = []
+        warnings: list[str] = []
+        if local.count >= 12:
+            skip_step_keys.append("arxiv_search")
+            warnings.append("本地候选已覆盖当前研究预算，代理跳过 arXiv 扩展检索以减少非必要失败。")
+        return {
+            "artifact_id": artifact["id"],
+            "candidate_count": local.count,
+            "tool_calls": self._tool_summaries([summary]),
+            "skip_step_keys": skip_step_keys,
+            "warnings": warnings,
+            "agent_decision": "prefer_local_candidates" if skip_step_keys else "continue_with_external_search",
+        }
 
     def _arxiv_search(self, step: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         key = "topic:arxiv_candidates:v1"
@@ -320,15 +689,38 @@ class TopicResearchPipeline:
         plan = SearchQueries.model_validate(
             self._latest_artifact(context.run_id, context.user_id, "search_queries")["content"]
         )
-        output, summary = self.tools.invoke(
-            "arxiv_search",
-            {
-                "queries": plan.queries,
-                "categories": _valid_arxiv_categories(plan.categories),
-                "max_results": 30,
-            },
-            context,
-        )
+        try:
+            output, summary = self.tools.invoke(
+                "arxiv_search",
+                {
+                    "queries": plan.queries,
+                    "categories": _valid_arxiv_categories(plan.categories),
+                    "max_results": 30,
+                },
+                context,
+            )
+        except ResearchStepError as exc:
+            with connect() as conn:
+                local_artifacts = list_artifacts(conn, context.run_id, context.user_id, artifact_type="candidate_papers")
+            local_count = self._candidate_count(local_artifacts)
+            if local_count < 1:
+                raise
+            warning = "arXiv 检索失败，已降级为仅使用当前工作区的本地候选继续调研。"
+            summary = ToolCallSummary(
+                tool="arxiv_search",
+                status="degraded",
+                attempt=max(1, int(step.get("attempt_count", 1))),
+                summary=warning,
+                duration_ms=0,
+                error_code=exc.code,
+            )
+            return {
+                "candidate_count": 0,
+                "degraded": True,
+                "continued_with_local_candidates": True,
+                "warnings": [warning],
+                "tool_calls": self._tool_summaries([summary]),
+            }
         arxiv = ArxivSearchOutput.model_validate(output)
         content = CandidatePapersArtifact(items=arxiv.items)
         with connect() as conn:
@@ -357,6 +749,16 @@ class TopicResearchPipeline:
                 item = CandidatePaper.model_validate(raw)
                 candidates[(item.source, item.source_id)] = item
         bounded = list(candidates.values())[:50]
+        if not bounded:
+            warning = "当前工作区没有可导入的候选论文，代理结束后续深度调研步骤。"
+            return {
+                "candidate_count": 0,
+                "imported_count": 0,
+                "reused_count": 0,
+                "skip_step_keys": topic_downstream_step_keys("dedup_import"),
+                "warnings": [warning],
+                "agent_decision": "stop_after_empty_candidates",
+            }
         output, summary = self.tools.invoke(
             "deduplicated_import",
             {"items": [item.model_dump(mode="json") for item in bounded]},
@@ -428,6 +830,16 @@ class TopicResearchPipeline:
                 content=result.model_dump(mode="json"),
                 idempotency_key=key,
             )
+        if not selected:
+            warning = "当前工作区候选论文均未通过筛选，代理结束后续深度调研步骤。"
+            return {
+                "artifact_id": artifact["id"],
+                "selected_count": 0,
+                "excluded_count": len(result.items),
+                "skip_step_keys": topic_downstream_step_keys("screening"),
+                "warnings": [warning],
+                "agent_decision": "stop_after_screening",
+            }
         return {"artifact_id": artifact["id"], "selected_count": len(selected), "excluded_count": len(result.items) - len(selected)}
 
     def _fulltext(self, step: dict[str, Any], context: ToolContext) -> dict[str, Any]:
@@ -476,7 +888,15 @@ class TopicResearchPipeline:
             completed += 1
             reused += int(fetched.reused and parsed.reused)
         if completed < 1:
-            raise ResearchStepError("no_fulltext_ready", "没有论文完成全文准备。")
+            warning = "没有获得可用全文，代理跳过后续阅读、抽取与综合步骤。"
+            return {
+                "fulltext_ready_count": 0,
+                "reused_count": reused,
+                "tool_calls": self._tool_summaries(summaries),
+                "skip_step_keys": topic_downstream_step_keys("fulltext_acquisition"),
+                "warnings": [warning],
+                "agent_decision": "stop_after_fulltext",
+            }
         return {"fulltext_ready_count": completed, "reused_count": reused, "tool_calls": self._tool_summaries(summaries)}
 
     def _reading(self, step: dict[str, Any], context: ToolContext) -> dict[str, Any]:
@@ -516,6 +936,15 @@ class TopicResearchPipeline:
                     source_hash=str(paper["source_hash"]),
                 )
             summaries.append(search_summary)
+        if read_count < 1:
+            warning = "没有读到可追溯正文证据，代理结束后续阅读卡与综合步骤。"
+            return {
+                "read_count": 0,
+                "tool_calls": self._tool_summaries(summaries),
+                "skip_step_keys": topic_downstream_step_keys("reading"),
+                "warnings": [warning],
+                "agent_decision": "stop_after_reading",
+            }
         return {"read_count": read_count, "tool_calls": self._tool_summaries(summaries)}
 
     def _extraction(self, step: dict[str, Any], context: ToolContext) -> dict[str, Any]:
@@ -616,6 +1045,16 @@ class TopicResearchPipeline:
                 content=result.model_dump(mode="json"),
                 idempotency_key=result_key,
             )
+        if not extracted_ids:
+            warning = "没有生成有效 Paper Brief，代理结束后续综合与成稿步骤。"
+            return {
+                "artifact_id": artifact["id"],
+                "extracted_count": 0,
+                "tool_calls": self._tool_summaries(summaries),
+                "skip_step_keys": topic_downstream_step_keys("extraction"),
+                "warnings": [warning],
+                "agent_decision": "stop_after_extraction",
+            }
         return {"artifact_id": artifact["id"], "extracted_count": len(extracted_ids), "tool_calls": self._tool_summaries(summaries)}
 
     def _finalize(self, step: dict[str, Any], context: ToolContext) -> dict[str, Any]:
@@ -912,3 +1351,5 @@ def candidate_from_run_paper(row: dict[str, Any]) -> CandidatePaper:
             "source_url": str(row["source_url"]) if row.get("source_url") else None,
         }
     )
+
+

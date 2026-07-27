@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from typing import Any
 
@@ -9,6 +9,7 @@ from ...config import get_settings
 from ...services.http_safety import UnsafeUrlError
 from ...services.ingestion import IngestionPersistenceError, save_ingested_papers
 from ...services.sources import fetch_arxiv_papers, fetch_sigops_papers, fetch_usenix_papers
+from ...services.sources.arxiv import ArxivRateLimitError, ArxivUpstreamError
 from ..schemas import IngestRequest, SourceIngestRequest
 
 
@@ -27,6 +28,10 @@ def ingest_arxiv(
     categories = payload.categories or settings.default_categories
     try:
         papers = fetch_arxiv_papers(categories, payload.keywords, payload.max_results)
+    except ArxivRateLimitError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ArxivUpstreamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"arXiv 抓取失败：{exc}") from exc
     try:

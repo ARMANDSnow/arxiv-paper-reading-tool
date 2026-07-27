@@ -194,6 +194,8 @@ class ToolContext:
     user_id: int
     worker_id: str
     lease_generation: int
+    workspace_id: str | None = None
+    workspace_paper_ids: set[int] | None = None
     search_refs: set[str] = field(default_factory=set)
 
 
@@ -350,12 +352,16 @@ class ToolRegistry:
 
 
 def _local_search(context: ToolContext, payload: LocalSearchInput) -> LocalSearchOutput:
+    search_limit = min(max(payload.limit, 20), 50) if context.workspace_paper_ids is not None else min(payload.limit, 20)
     with connect() as conn:
         result = PaperToolbox(conn, user_id=context.user_id).search_metadata(
             query=payload.query,
             category=payload.category,
-            limit=min(payload.limit, 20),
+            limit=search_limit,
         )
+    rows = result["items"]
+    if context.workspace_paper_ids is not None:
+        rows = [item for item in rows if int(item["paper_id"]) in context.workspace_paper_ids]
     items = [
         LocalPaper(
             paper_id=int(item["paper_id"]),
@@ -367,7 +373,7 @@ def _local_search(context: ToolContext, payload: LocalSearchInput) -> LocalSearc
             primary_category=str(item["category"]),
             published_at=str(item["published_at"]),
         )
-        for item in result["items"]
+        for item in rows[: payload.limit]
     ]
     return LocalSearchOutput(items=items, count=len(items))
 

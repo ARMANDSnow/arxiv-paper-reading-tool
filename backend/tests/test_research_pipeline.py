@@ -53,7 +53,11 @@ from backend.app.services.research_contracts import (
     ComparisonMatrix, PaperBrief, ResearchReport, ScreeningResult, SearchQueries,
     SynthesisClaims, SynthesisPlan,
 )
-from backend.app.services.topic_research import TopicResearchPipeline, _valid_arxiv_categories
+from backend.app.services.topic_research import (
+    TopicAgentObservation,
+    TopicResearchPipeline,
+    _valid_arxiv_categories,
+)
 from backend.app.services.research_tools import build_research_tool_registry
 from backend.tests.fixtures import add_test_paper, populate_test_library
 
@@ -753,6 +757,49 @@ def test_topic_search_uses_only_valid_arxiv_category_codes() -> None:
     assert _valid_arxiv_categories(
         ["Retrieval-Augmented Generation", "cs.AI", " cs.CL ", "mobile systems", "eess.SP"]
     ) == ["cs.AI", "cs.CL", "eess.SP"]
+
+
+def test_topic_agent_plan_reroutes_reading_to_fulltext_when_selected_papers_lack_fulltext() -> None:
+    handlers = TopicResearchPipeline()._agent_handlers()["paper_collection_agent"][1]
+
+    plan = TopicResearchPipeline._plan_agent_step(
+        agent_tag="collection_agent",
+        requested_step_key="reading",
+        handlers=handlers,
+        observation=TopicAgentObservation(
+            workspace_paper_count=0,
+            artifact_counts={"candidate_papers": 2},
+            paper_stage_counts={"selected": 1},
+        ),
+    )
+
+    assert plan.execution_mode == "reroute_execute"
+    assert plan.requested_step_key == "reading"
+    assert plan.selected_step_key == "fulltext_acquisition"
+    assert plan.selected_capability == "acquire_fulltext"
+    assert "full text" in plan.reasoning
+
+
+def test_topic_agent_plan_short_circuits_optional_arxiv_when_local_candidates_exist() -> None:
+    handlers = TopicResearchPipeline()._agent_handlers()["paper_collection_agent"][1]
+
+    plan = TopicResearchPipeline._plan_agent_step(
+        agent_tag="collection_agent",
+        requested_step_key="arxiv_search",
+        handlers=handlers,
+        observation=TopicAgentObservation(
+            workspace_paper_count=3,
+            artifact_counts={"candidate_papers": 3},
+            paper_stage_counts={},
+        ),
+    )
+
+    assert plan.execution_mode == "short_circuit"
+    assert plan.selected_step_key == "arxiv_search"
+    assert plan.selected_capability == "skip_optional_external_search"
+    assert plan.short_circuit_result is not None
+    assert plan.short_circuit_result["agent_decision"] == "skip_optional_arxiv_search"
+    assert plan.short_circuit_result["continued_with_local_candidates"] is True
 
 
 def test_topic_pipeline_completes_and_reuses_paper_document_with_injected_dependencies(

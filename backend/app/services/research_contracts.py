@@ -140,7 +140,7 @@ class ExtractionResult(StrictResearchModel):
 
 class ToolCallSummary(StrictResearchModel):
     tool: str = Field(pattern=r"^[a-z][a-z0-9_]{1,79}$")
-    status: Literal["completed", "failed", "reused"]
+    status: Literal["completed", "failed", "reused", "degraded"]
     attempt: int = Field(ge=1, le=20)
     summary: str = Field(min_length=1, max_length=500)
     duration_ms: int = Field(ge=0)

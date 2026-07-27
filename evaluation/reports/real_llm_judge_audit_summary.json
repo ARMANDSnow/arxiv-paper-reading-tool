@@ -1,0 +1,22 @@
+{
+  "generated_at": "2026-07-27T13:52:34Z",
+  "dataset": "D:\\uni stuff\\软工原\\SE26Project-01\\evaluation\\gold\\rag_citation_entailment_v1.jsonl",
+  "calls_requested": 20,
+  "calls_completed": 20,
+  "successes": 20,
+  "failures": 0,
+  "failure_rate": 0.0,
+  "accuracy_on_success": 0.7,
+  "latency_ms": {
+    "p50": 2621,
+    "p95": 4480,
+    "max": 5224
+  },
+  "error_codes": {},
+  "failure_cases": {},
+  "model": "deepseek-v4-flash",
+  "base_url": "https://api.deepseek.com/v1",
+  "json_mode": false,
+  "timeout_seconds": 120.0,
+  "trace_path": "D:\\uni stuff\\软工原\\SE26Project-01\\evaluation\\reports\\real_llm_judge_audit_trace.jsonl"
+}

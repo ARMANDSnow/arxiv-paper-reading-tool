@@ -1,10 +1,15 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import sqlite3
 import uuid
 from typing import Any, cast
 
+from ..research_workflow import (
+    TOPIC_WORKFLOW_STEPS,
+    topic_workflow_public,
+    topic_workflow_step_public,
+)
 from .uploads import paper_is_accessible
 
 
@@ -77,6 +82,19 @@ def _public_step_row(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+
+
+def _normalized_skip_step_keys(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    keys: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        key = item.strip()
+        if key and key not in keys:
+            keys.append(key)
+    return keys
 
 
 def _event_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -231,25 +249,6 @@ def insert_topic_research_run(
     from .research_data import DEFAULT_TOPIC_BUDGET, DEFAULT_TOPIC_USAGE
 
     run_id = run_id or str(uuid.uuid4())
-    steps: tuple[tuple[str, str, str, str, list[str], int], ...] = (
-        ("brief", "topic.brief", "理解研究目标", "研究任务整理", [], 1),
-        ("query_planning", "topic.query_planning", "制定检索计划", "检索规划", ["brief"], 1),
-        ("local_search", "topic.local_search", "检索本地论文库", "本地论文检索", ["query_planning"], 2),
-        ("arxiv_search", "topic.arxiv_search", "搜索 arXiv 候选", "arXiv 检索", ["query_planning"], 3),
-        ("dedup_import", "topic.dedup_import", "去重并导入候选", "论文导入", ["local_search", "arxiv_search"], 2),
-        ("screening", "topic.screening", "筛选候选论文", "候选论文筛选", ["dedup_import"], 2),
-        ("fulltext_acquisition", "topic.fulltext", "获取并解析全文", "全文准备", ["screening"], 3),
-        ("reading", "topic.reading", "检索正文与定位证据", "正文证据检索", ["fulltext_acquisition"], 2),
-        ("extraction", "topic.extraction", "抽取结构化阅读卡", "论文阅读卡抽取", ["reading"], 2),
-        ("finalize_dataset", "topic.finalize", "完成调研数据集", "调研数据整理", ["extraction"], 1),
-        ("synthesis_planning", "topic.synthesis_planning", "制定综合计划", "综合计划生成", ["finalize_dataset"], 1),
-        ("comparison_matrix", "topic.comparison_matrix", "构建论文对比矩阵", "论文对比矩阵生成", ["synthesis_planning"], 1),
-        ("cross_paper_claims", "topic.cross_paper_claims", "分析跨论文主张与分歧", "跨论文综合", ["comparison_matrix"], 1),
-        ("citation_registry", "topic.citation_registry", "登记 Run 引用证据", "引用登记", ["cross_paper_claims"], 1),
-        ("citation_verification", "topic.citation_verification", "严格校验引用", "引用校验", ["citation_registry"], 1),
-        ("report_generation", "topic.report_generation", "生成可追溯研究报告", "研究报告生成", ["citation_verification"], 1),
-        ("finalize_cited_report", "topic.finalize_cited_report", "完成引用报告", "引用报告整理", ["report_generation"], 1),
-    )
     conn.execute(
         """
         INSERT INTO research_runs(
@@ -258,7 +257,7 @@ def insert_topic_research_run(
         """,
         (run_id, user_id, thread_id, title, goal, _json(DEFAULT_TOPIC_BUDGET), _json(DEFAULT_TOPIC_USAGE)),
     )
-    for position, (key, step_type, step_title, agent, dependencies, max_attempts) in enumerate(steps):
+    for position, step in enumerate(TOPIC_WORKFLOW_STEPS):
         conn.execute(
             """
             INSERT INTO research_steps(
@@ -269,15 +268,15 @@ def insert_topic_research_run(
             (
                 str(uuid.uuid4()),
                 run_id,
-                key,
-                step_type,
-                step_title,
-                agent,
+                step.key,
+                step.step_type,
+                step.title,
+                step.agent_name,
                 position,
-                _json(dependencies),
-                _json({"goal": goal} if key == "brief" else {}),
-                max_attempts,
-                f"topic:{key}:v1",
+                _json(list(step.depends_on)),
+                _json({"goal": goal} if step.key == "brief" else {}),
+                step.max_attempts,
+                f"topic:{step.key}:v1",
             ),
         )
     _insert_event(
@@ -285,11 +284,9 @@ def insert_topic_research_run(
         run_id,
         "run.created",
         "主题调研任务已创建",
-        payload={"mode": "topic", "step_count": len(steps)},
+        payload={"mode": "topic", "step_count": len(TOPIC_WORKFLOW_STEPS)},
     )
     return run_id
-
-
 def list_runs(conn: sqlite3.Connection, user_id: int, *, limit: int = 100) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
@@ -340,6 +337,11 @@ def get_run_snapshot(conn: sqlite3.Connection, run_id: str, user_id: int) -> dic
         ).fetchone()
         result = _run_row(run)
         public_steps = [_public_step_row(row) for row in steps]
+        if str(run["mode"]) == "topic":
+            for step in public_steps:
+                workflow_step = topic_workflow_step_public(str(step["step_key"]))
+                if workflow_step is not None:
+                    step.update(workflow_step)
         for step in public_steps:
             output = step["output"]
             evidence_refs = output.get("evidence_refs") if isinstance(output, dict) else None
@@ -351,6 +353,8 @@ def get_run_snapshot(conn: sqlite3.Connection, run_id: str, user_id: int) -> dic
                     and paper_is_accessible(conn, int(paper_id), user_id)
                 }
         result["steps"] = public_steps
+        if str(run["mode"]) == "topic":
+            result["workflow"] = topic_workflow_public()
         result["decisions"] = [_decision_row(row) for row in decisions]
         result["latest_event_id"] = int(latest["latest_event_id"] if latest else 0)
         conn.commit()
@@ -761,7 +765,7 @@ def claim_next_step(
                     ON prior.run_id = s.run_id
                    AND prior.plan_version = s.plan_version
                    AND prior.step_key = dependency.value
-                  WHERE prior.id IS NULL OR prior.status != 'completed'
+                  WHERE prior.id IS NULL OR prior.status NOT IN ('completed', 'skipped')
               )
             ORDER BY r.created_at, s.position
             LIMIT 1
@@ -924,6 +928,7 @@ def finish_step(
             )
             conn.commit()
             return True
+        skip_step_keys = _normalized_skip_step_keys(output.get("skip_step_keys"))
         cursor = conn.execute(
             f"""
             UPDATE research_steps
@@ -950,8 +955,27 @@ def finish_step(
                 "scaffold_only": str(row["run_mode"]) == "harness",
             },
         )
+        if skip_step_keys:
+            placeholders = ",".join("?" for _ in skip_step_keys)
+            conn.execute(
+                f"""
+                UPDATE research_steps
+                SET status = 'skipped', completed_at = {_NOW}, updated_at = {_NOW}
+                WHERE run_id = ? AND status = 'queued' AND step_key IN ({placeholders})
+                """,
+                (run_id, *skip_step_keys),
+            )
+            for step_key in skip_step_keys:
+                _insert_event(
+                    conn,
+                    run_id,
+                    "step.skipped",
+                    f"{step_key} 已由上游代理决策跳过",
+                    step_id=step_id,
+                    payload={"step_key": step_key, "requested_by_step": row["step_key"]},
+                )
         remaining = conn.execute(
-            "SELECT COUNT(*) AS count FROM research_steps WHERE run_id = ? AND status != 'completed'",
+            "SELECT COUNT(*) AS count FROM research_steps WHERE run_id = ? AND status NOT IN ('completed', 'skipped')",
             (run_id,),
         ).fetchone()
         if remaining is not None and int(remaining["count"]) == 0:
@@ -1115,3 +1139,5 @@ def fail_step(
     except Exception:
         conn.rollback()
         raise
+
+

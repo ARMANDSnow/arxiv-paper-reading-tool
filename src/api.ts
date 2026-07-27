@@ -17,7 +17,15 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   }
   const response = await fetch(`${API_BASE}${path}`, { ...options, credentials: "include", headers });
   if (!response.ok) {
-    const message = await response.text();
+    const raw = await response.text();
+    let message = raw
+    try {
+      const parsed = JSON.parse(raw) as { detail?: unknown; message?: unknown }
+      if (typeof parsed.detail === "string" && parsed.detail.length > 0) message = parsed.detail
+      else if (typeof parsed.message === "string" && parsed.message.length > 0) message = parsed.message
+    } catch {
+      // Keep the raw text when the response body is not JSON.
+    }
     throw new Error(message || `HTTP ${response.status}`);
   }
   return response.json() as Promise<T>;

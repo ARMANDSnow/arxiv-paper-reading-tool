@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -24,6 +25,20 @@ from backend.app.services.paper_processing import (
 
 def _slow_parse_process(_pdf_path: str, _result_path: str) -> None:
     time.sleep(10)
+
+
+def _structured_failure_parse_process(_pdf_path: str, result_path: str) -> None:
+    Path(result_path).write_text(
+        json.dumps(
+            {
+                "error_code": "paper_parse_dependency_missing",
+                "error_message": "Docling 未安装；请先运行 `pip install -r backend/requirements.txt`。",
+                "retryable": False,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
 
 
 @pytest.fixture()
@@ -112,7 +127,7 @@ def test_v9_database_migrates_to_durable_processing_jobs(processing_database: Pa
 
         init_schema(conn)
 
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
         assert {
             row[1] for row in conn.execute("PRAGMA table_info(paper_processing_jobs)")
         } >= {"paper_id", "status", "lease_owner", "lease_generation", "max_attempts"}
@@ -277,3 +292,41 @@ def test_docling_child_process_has_hard_timeout(processing_database: Path, tmp_p
     with connect(processing_database) as conn:
         assert get_processing_job(conn, paper_id)["status"] == "failed"
         assert get_processing_job(conn, second_id)["status"] == "completed"
+
+
+def test_docling_child_process_surfaces_structured_dependency_error(
+    processing_database: Path,
+    tmp_path: Path,
+) -> None:
+    with connect(processing_database) as conn:
+        paper_id = _paper(conn, "2607.00010")
+        enqueue_paper_processing(conn, paper_id=paper_id, requested_by_user_id=1)
+        conn.execute(
+            "UPDATE paper_processing_jobs SET max_attempts = 1 WHERE paper_id = ?",
+            (paper_id,),
+        )
+        conn.commit()
+        job = claim_next_processing_job(conn, worker_id="dependency-worker", lease_seconds=10)
+        assert job is not None
+
+    pdf_path = tmp_path / "dependency.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    executor = PaperProcessingExecutor(
+        lease_seconds=10,
+        heartbeat_seconds=1,
+        parse_timeout_seconds=5,
+        parse_target=_structured_failure_parse_process,
+    )
+    executor.worker_id = "dependency-worker"
+
+    with pytest.raises(PaperProcessingError) as captured:
+        executor._parse_with_hard_timeout(
+            job,
+            pdf_path,
+            "dependency-worker",
+            int(job["lease_generation"]),
+        )
+
+    assert captured.value.code == "paper_parse_dependency_missing"
+    assert "Docling 未安装" in captured.value.public_message
+    assert captured.value.retryable is False

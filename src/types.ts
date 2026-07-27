@@ -206,8 +206,23 @@ export type ResearchStep = {
   attempt_count: number;
   max_attempts: number;
   output: Record<string, unknown>;
+  stage_id?: string;
+  stage_label?: string;
   started_at?: string | null;
   completed_at?: string | null;
+};
+
+export type ResearchWorkflowStage = {
+  id: string;
+  label: string;
+  step_keys: string[];
+};
+
+export type ResearchWorkflow = {
+  kind: "topic";
+  stages: ResearchWorkflowStage[];
+  step_count: number;
+  stage_count: number;
 };
 
 export type ResearchBudget = {
@@ -407,7 +422,7 @@ export type ResearchRunPaper = {
 
 export type ResearchToolCallSummary = {
   tool: string;
-  status: "completed" | "failed" | "reused";
+  status: "completed" | "failed" | "reused" | "degraded";
   attempt: number;
   summary: string;
   duration_ms: number;
@@ -447,6 +462,7 @@ export type ResearchRun = {
   started_at?: string | null;
   updated_at: string;
   completed_at?: string | null;
+  workflow?: ResearchWorkflow;
   steps?: ResearchStep[];
   decisions?: ResearchDecision[];
   latest_event_id?: number;

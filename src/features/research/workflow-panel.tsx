@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react"
+﻿import { useEffect, useId, useRef, useState } from "react"
 import { Link } from "react-router"
 import {
   AlertCircle, BookOpenText, Check, ChevronDown, Circle, ExternalLink, FileText, Loader2,
@@ -46,13 +46,18 @@ function toolSummaries(step: ResearchStep): ResearchToolCallSummary[] {
 }
 
 function safeOutput(output: Record<string, unknown>) {
-  const hidden = new Set(["tool_calls", "evidence_refs"])
+  const hidden = new Set([
+    "tool_calls", "evidence_refs", "warnings", "agent_route", "agent_step_key",
+    "available_steps", "next_suggested_step", "agent_next_action", "requested_step_key",
+    "selected_step_key", "agent_reasoning", "planned_sequence", "agent_loop_trace", "execution_mode",
+    "selected_capability", "available_capabilities", "planned_tool_calls",
+  ])
   return Object.entries(output)
     .filter(([key, value]) => !hidden.has(key) && ["string", "number", "boolean"].includes(typeof value))
     .slice(0, 10)
 }
 
-const topicStages = [
+const fallbackTopicStages = [
   { id: "define", label: "定义研究", keys: ["brief", "query_planning"] },
   { id: "collect", label: "搜集论文", keys: ["local_search", "arxiv_search", "dedup_import"] },
   { id: "screen", label: "筛选资料", keys: ["screening"] },
@@ -69,18 +74,109 @@ function aggregateStageStatus(steps: ResearchStep[]): ResearchStepStatus {
   return stageStatusPriority.find((status) => steps.some((step) => step.status === status)) ?? "queued"
 }
 
+function stepWarnings(step: ResearchStep): string[] {
+  const value = step.output.warnings
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : []
+}
+
+function isStepDegraded(step: ResearchStep): boolean {
+  return stepWarnings(step).length > 0 || toolSummaries(step).some((tool) => tool.status === "degraded")
+}
+
+function agentDecision(step: ResearchStep): string | null {
+  const value = step.output.agent_decision
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function agentRoute(step: ResearchStep): string | null {
+  const value = step.output.agent_route
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function nextSuggestedStep(step: ResearchStep): string | null {
+  const value = step.output.next_suggested_step
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function availableSteps(step: ResearchStep): string[] {
+  const value = step.output.available_steps
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : []
+}
+
+function agentNextAction(step: ResearchStep): string | null {
+  const value = step.output.agent_next_action
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function agentReasoning(step: ResearchStep): string | null {
+  const value = step.output.agent_reasoning
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function requestedStepKey(step: ResearchStep): string | null {
+  const value = step.output.requested_step_key
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function selectedStepKey(step: ResearchStep): string | null {
+  const value = step.output.selected_step_key
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function plannedSequence(step: ResearchStep): string[] {
+  const value = step.output.planned_sequence
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : []
+}
+
+function executionMode(step: ResearchStep): string | null {
+  const value = step.output.execution_mode
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function selectedCapability(step: ResearchStep): string | null {
+  const value = step.output.selected_capability
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function availableCapabilities(step: ResearchStep): string[] {
+  const value = step.output.available_capabilities
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : []
+}
+
+function plannedToolCalls(step: ResearchStep): string[] {
+  const value = step.output.planned_tool_calls
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : []
+}
+
+function topicWorkflowStages(run: ResearchRun, steps: ResearchStep[]) {
+  const configured = run.workflow?.stages
+  const stages = configured?.length
+    ? configured.map((stage) => ({
+      id: stage.id,
+      label: stage.label,
+      steps: steps.filter((step) => step.stage_id === stage.id || stage.step_keys.includes(step.step_key)),
+    }))
+    : fallbackTopicStages.map((stage) => ({
+      id: stage.id,
+      label: stage.label,
+      steps: steps.filter((step) => (stage.keys as readonly string[]).includes(step.step_key)),
+    }))
+  return stages.filter((stage) => stage.steps.length > 0)
+}
+
 function TopicStage({ id, label, steps, expanded, onToggle, expandedStepId, onToggleStep, instanceId }: {
   id: string; label: string; steps: ResearchStep[]; expanded: boolean; onToggle: () => void;
   expandedStepId: string; onToggleStep: (id: string) => void; instanceId: string
 }) {
   const status = aggregateStageStatus(steps)
+  const degraded = steps.some(isStepDegraded)
   const Icon = stepIcon[status] ?? Circle
   const detailId = `${instanceId}-stage-${id}`
   const done = steps.filter((step) => ["completed", "skipped"].includes(step.status)).length
   return <section className="min-w-0 border-b py-1 last:border-b-0">
     <button type="button" aria-expanded={expanded} aria-controls={detailId} onClick={onToggle} className="flex min-h-14 w-full items-center gap-3 rounded-lg px-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <span className="grid size-8 shrink-0 place-items-center rounded-full bg-muted" aria-hidden="true"><Icon className={cn("size-4", status === "running" && "animate-spin motion-reduce:animate-none")} /></span>
-      <span className="min-w-0 flex-1"><span className="block text-sm font-medium">{label}</span><span className="text-xs text-muted-foreground">{researchStepStatusLabel[status]} · {done}/{steps.length} 项执行记录</span></span>
+      <span className="min-w-0 flex-1"><span className="block text-sm font-medium">{label}{degraded ? <Badge variant="outline" className="ml-2 align-middle text-[11px]">Degraded</Badge> : null}</span><span className="text-xs text-muted-foreground">{researchStepStatusLabel[status]} / {done}/{steps.length} records</span></span>
       <ChevronDown className={cn("size-4 transition-transform motion-reduce:transition-none", expanded && "rotate-180")} />
     </button>
     {expanded ? <div id={detailId} className="grid gap-2 pb-3 pl-2 pt-1 md:pl-11">{steps.map((step) => <WorkflowStep key={step.id} step={step} instanceId={instanceId} expanded={expandedStepId === step.id} onToggle={() => onToggleStep(step.id)} />)}</div> : null}
@@ -93,6 +189,21 @@ function WorkflowStep({ step, expanded, onToggle, instanceId }: {
   const Icon = stepIcon[step.status] ?? Circle
   const output = safeOutput(step.output)
   const tools = toolSummaries(step)
+  const warnings = stepWarnings(step)
+  const degraded = isStepDegraded(step)
+  const decision = agentDecision(step)
+  const route = agentRoute(step)
+  const nextStep = nextSuggestedStep(step)
+  const nextAction = agentNextAction(step)
+  const available = availableSteps(step)
+  const reasoning = agentReasoning(step)
+  const requested = requestedStepKey(step)
+  const selected = selectedStepKey(step)
+  const planned = plannedSequence(step)
+  const mode = executionMode(step)
+  const capability = selectedCapability(step)
+  const capabilities = availableCapabilities(step)
+  const plannedTools = plannedToolCalls(step)
   const detailId = `${instanceId}-step-${step.id}`
   return (
     <article className="min-w-0 rounded-xl border bg-card">
@@ -107,22 +218,36 @@ function WorkflowStep({ step, expanded, onToggle, instanceId }: {
           <Icon className={cn("size-4", step.status === "running" && "animate-spin motion-reduce:animate-none")} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block break-words text-sm font-medium">{step.title}</span>
-          <span className="mt-0.5 block text-xs text-muted-foreground">{researchStepStatusLabel[step.status]} · 第 {step.attempt_count} 次尝试，共 {step.max_attempts} 次</span>
+          <span className="block break-words text-sm font-medium">{step.title}{degraded ? <Badge variant="outline" className="ml-2 align-middle text-[11px]">Degraded</Badge> : null}</span>
+          <span className="mt-0.5 block text-xs text-muted-foreground">{researchStepStatusLabel[step.status]} / attempt {step.attempt_count} of {step.max_attempts}</span>
         </span>
         <ChevronDown className={cn("size-4 shrink-0 transition-transform motion-reduce:transition-none", expanded && "rotate-180")} />
       </button>
       {expanded ? (
         <div id={detailId} className="min-w-0 border-t px-4 py-3 text-xs leading-5 text-muted-foreground">
-          <p className="font-medium text-foreground">技术详情</p><p className="mt-1">执行组件：{step.agent_name}</p>
-          {step.output.scaffold_only ? <p className="mt-1">Harness 骨架输出；未执行论文检索、导入或模型研究。</p> : null}
+          <p className="font-medium text-foreground">Technical details</p><p className="mt-1">Executor: {step.agent_name}</p>
+          {route ? <p className="mt-1"><span className="font-medium text-foreground">Agent route:</span> <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{route}</code></p> : null}
+          {mode ? <p className="mt-1"><span className="font-medium text-foreground">Execution mode:</span> <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{mode}</code></p> : null}
+          {capability ? <p className="mt-1"><span className="font-medium text-foreground">Selected capability:</span> <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{capability}</code></p> : null}
+          {requested ? <p className="mt-1"><span className="font-medium text-foreground">Requested step:</span> <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{requested}</code></p> : null}
+          {selected ? <p className="mt-1"><span className="font-medium text-foreground">Selected step:</span> <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{selected}</code></p> : null}
+          {decision ? <p className="mt-1"><span className="font-medium text-foreground">Agent decision:</span> <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{decision}</code></p> : null}
+          {reasoning ? <p className="mt-1"><span className="font-medium text-foreground">Reasoning:</span> <span className="text-foreground">{reasoning}</span></p> : null}
+          {nextAction ? <p className="mt-1"><span className="font-medium text-foreground">Next action:</span> <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{nextAction}</code></p> : null}
+          {nextStep ? <p className="mt-1"><span className="font-medium text-foreground">Next suggested step:</span> <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{nextStep}</code></p> : null}
+          {available.length ? <p className="mt-1"><span className="font-medium text-foreground">Available steps:</span> <span className="break-words text-foreground">{available.join(", ")}</span></p> : null}
+          {capabilities.length ? <p className="mt-1"><span className="font-medium text-foreground">Available capabilities:</span> <span className="break-words text-foreground">{capabilities.join(", ")}</span></p> : null}
+          {planned.length ? <p className="mt-1"><span className="font-medium text-foreground">Planned sequence:</span> <span className="break-words text-foreground">{planned.join(" -> ")}</span></p> : null}
+          {plannedTools.length ? <p className="mt-1"><span className="font-medium text-foreground">Planned tool calls:</span> <span className="break-words text-foreground">{plannedTools.join(" -> ")}</span></p> : null}
+          {step.output.scaffold_only ? <p className="mt-1">Harness scaffold output only; no live retrieval, import, or model synthesis was executed.</p> : null}
+          {warnings.length ? <section className="mt-3" aria-label="Warnings"><p className="font-medium text-foreground">Warnings</p><div className="mt-1 grid gap-2">{warnings.map((warning, index) => <p key={`${step.id}-warning-${index}`} className="rounded-lg border border-amber-200 bg-amber-50/80 p-2 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">{warning}</p>)}</div></section> : null}
           {tools.length ? (
-            <section className="mt-3" aria-label="工具执行摘要">
-              <p className="font-medium text-foreground">工具执行</p>
+            <section className="mt-3" aria-label="Tool execution summary">
+              <p className="font-medium text-foreground">Tool execution</p>
               <div className="mt-1 grid gap-2">
                 {tools.map((tool, index) => (
                   <div key={`${tool.tool}-${index}`} className="min-w-0 rounded-lg bg-muted/55 p-2">
-                    <div className="flex flex-wrap items-center gap-2"><code className="break-all font-mono text-foreground">{tool.tool}</code><Badge variant="outline">{tool.status}</Badge><span>第 {tool.attempt} 次尝试</span></div>
+                    <div className="flex flex-wrap items-center gap-2"><code className="break-all font-mono text-foreground">{tool.tool}</code><Badge variant="outline">{tool.status}</Badge><span>attempt {tool.attempt}</span></div>
                     <p className="mt-1 break-words">{tool.summary}</p>
                   </div>
                 ))}
@@ -134,7 +259,7 @@ function WorkflowStep({ step, expanded, onToggle, instanceId }: {
               {output.map(([key, value]) => <div key={key} className="grid min-w-0 grid-cols-[minmax(0,7rem)_1fr] gap-2"><dt className="truncate font-mono">{key}</dt><dd className="break-words text-foreground [overflow-wrap:anywhere]">{String(value)}</dd></div>)}
             </dl>
           ) : null}
-          {step.status === "failed" ? <p className="mt-2 text-destructive">本步骤失败。仅显示稳定错误码和安全摘要。</p> : null}
+          {step.status === "failed" ? <p className="mt-2 text-destructive">This step failed. Only the stable error code and safe summary are shown.</p> : null}
         </div>
       ) : null}
     </article>
@@ -378,7 +503,7 @@ function SynthesisReport({ run, artifacts, instanceId }: { run: ResearchRun; art
 
 export function WorkflowPanel({ run, onClose, compact = false }: { run: ResearchRun; onClose?: () => void; compact?: boolean }) {
   const steps = run.steps ?? []
-  const groupedStages = run.mode === "topic" ? topicStages.map((stage) => ({ ...stage, steps: steps.filter((step) => (stage.keys as readonly string[]).includes(step.step_key)) })) : []
+  const groupedStages = run.mode === "topic" ? topicWorkflowStages(run, steps) : []
   const progressItems = run.mode === "topic" ? groupedStages : steps
   const completed = run.mode === "topic" ? groupedStages.filter((stage) => aggregateStageStatus(stage.steps) === "completed").length : steps.filter((step) => step.status === "completed").length
   const progressTotal = progressItems.length
@@ -405,9 +530,9 @@ export function WorkflowPanel({ run, onClose, compact = false }: { run: Research
           <div className="min-w-0 flex-1"><p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">Research Workflow</p><h2 ref={titleRef} tabIndex={-1} className="mt-1 break-words rounded text-base font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">{run.title}</h2></div>
           {onClose ? <Button size="icon" variant="ghost" className="size-11 shrink-0" aria-label="关闭 Workflow" onClick={onClose}><X className="size-4" /></Button> : null}
         </div>
-        <div className="mt-3 flex items-center justify-between gap-3"><Badge variant={researchStatusTone[run.status]}>{researchStatusLabel[run.status]}</Badge><span className="text-xs tabular-nums text-muted-foreground">{completed}/{progressTotal} {run.mode === "topic" ? "阶段" : "步"}</span></div>
+        <div className="mt-3 flex items-center justify-between gap-3"><Badge variant={researchStatusTone[run.status]}>{researchStatusLabel[run.status]}</Badge><span className="text-xs tabular-nums text-muted-foreground">{completed}/{progressTotal} {run.mode === "topic" ? "stages" : "steps"}</span></div>
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Research Workflow 进度" aria-valuemin={0} aria-valuemax={progressTotal} aria-valuenow={completed}><span className="block h-full rounded-full bg-primary transition-[width] motion-reduce:transition-none" style={{ width: `${progressTotal ? completed / progressTotal * 100 : 0}%` }} /></div>
-        <p className="sr-only" aria-live="polite">{researchStatusLabel[run.status]}，已完成 {completed} / {progressTotal} {run.mode === "topic" ? "阶段" : "步"}</p>
+        <p className="sr-only" aria-live="polite">{researchStatusLabel[run.status]}，已完成 {completed} / {progressTotal} {run.mode === "topic" ? "阶段" : "步骤"}</p>
         <BudgetSummary run={run} />
         <div className="mt-4"><RunControls run={run} /></div>
       </header>
@@ -417,7 +542,7 @@ export function WorkflowPanel({ run, onClose, compact = false }: { run: Research
         {run.mode === "topic" ? (
             <Tabs defaultValue="steps" className="min-w-0">
             <TabsList className="grid h-auto min-h-11 w-full grid-cols-3"><TabsTrigger className="min-h-11" value="steps"><Search />过程</TabsTrigger><TabsTrigger className="min-h-11" value="dataset"><BookOpenText />数据集</TabsTrigger><TabsTrigger className="min-h-11" value="synthesis"><FileText />综合报告</TabsTrigger></TabsList>
-            <TabsContent value="steps"><section aria-labelledby={`${instanceId}-steps`}><div className="my-3"><h3 id={`${instanceId}-steps`} className="text-sm font-semibold">七个研究阶段</h3><p className="mt-1 text-xs text-muted-foreground">展开阶段可审计全部 17 条后端执行记录。</p></div><div>{groupedStages.map((stage) => <TopicStage key={stage.id} id={stage.id} label={stage.label} steps={stage.steps} instanceId={instanceId} expanded={expandedStageId === stage.id} onToggle={() => setExpandedStageId((current) => current === stage.id ? "" : stage.id)} expandedStepId={expandedStepId} onToggleStep={(id) => setExpandedStepId((current) => current === id ? "" : id)} />)}</div></section></TabsContent>
+            <TabsContent value="steps"><section aria-labelledby={`${instanceId}-steps`}><div className="my-3"><h3 id={`${instanceId}-steps`} className="text-sm font-semibold">研究阶段</h3><p className="mt-1 text-xs text-muted-foreground">展开阶段可审计当前 workflow 的全部执行记录与代理降级决策。</p></div><div>{groupedStages.map((stage) => <TopicStage key={stage.id} id={stage.id} label={stage.label} steps={stage.steps} instanceId={instanceId} expanded={expandedStageId === stage.id} onToggle={() => setExpandedStageId((current) => current === stage.id ? "" : stage.id)} expandedStepId={expandedStepId} onToggleStep={(id) => setExpandedStepId((current) => current === id ? "" : id)} />)}</div></section></TabsContent>
             <TabsContent value="dataset" className="pt-3"><Tabs defaultValue="papers"><TabsList className="grid h-auto min-h-11 w-full grid-cols-2"><TabsTrigger className="min-h-11" value="papers">论文</TabsTrigger><TabsTrigger className="min-h-11" value="briefs">阅读卡</TabsTrigger></TabsList><TabsContent value="papers" className="pt-3" aria-busy={papersQuery.isLoading}>{papersQuery.isLoading ? <p className="text-xs text-muted-foreground">正在读取论文列表…</p> : papersQuery.isError ? <p role="alert" className="text-xs text-destructive">论文列表读取失败，未假定列表为空。</p> : <PaperList papers={papersQuery.data ?? []} />}</TabsContent><TabsContent value="briefs" className="pt-3" aria-busy={artifactsQuery.isLoading}>{artifactsQuery.isLoading ? <p className="text-xs text-muted-foreground">正在读取 PaperBrief…</p> : artifactsQuery.isError ? <p role="alert" className="text-xs text-destructive">阅读卡读取失败，未假定数据不存在。</p> : <PaperBriefList artifacts={artifacts} instanceId={instanceId} />}</TabsContent></Tabs></TabsContent>
             <TabsContent value="synthesis" className="pt-3"><SynthesisReport run={run} artifacts={artifacts} instanceId={instanceId} /></TabsContent>
           </Tabs>

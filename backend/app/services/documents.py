@@ -33,10 +33,17 @@ def estimate_tokens(text: str) -> int:
 
 
 def extract_pdf_document(path: Path | str) -> ParsedPaperDocument:
-    from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
-    from docling.datamodel.base_models import InputFormat
-    from docling.datamodel.pipeline_options import PdfPipelineOptions
-    from docling.document_converter import DocumentConverter, PdfFormatOption
+    try:
+        from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
+        from docling.datamodel.base_models import InputFormat
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".")[0] == "docling":
+            raise RuntimeError(
+                "Docling 未安装；请先运行 `pip install -r backend/requirements.txt`。"
+            ) from exc
+        raise
 
     pipeline_options = PdfPipelineOptions(do_ocr=False)
     converter = DocumentConverter(

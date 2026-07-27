@@ -50,12 +50,32 @@ class PaperProcessingError(RuntimeError):
         self.retryable = retryable
 
 
+def _write_parse_result(result_path: str, payload: dict[str, Any]) -> None:
+    Path(result_path).write_text(
+        json.dumps(payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
 def _parse_process_entry(pdf_path: str, result_path: str) -> None:
-    parsed = extract_pdf_document(Path(pdf_path))
-    encoded = json.dumps(asdict(parsed), ensure_ascii=False).encode("utf-8")
-    if len(encoded) > MAX_PARSE_RESULT_BYTES:
-        raise RuntimeError("paper parse result exceeded the size limit")
-    Path(result_path).write_bytes(encoded)
+    try:
+        parsed = extract_pdf_document(Path(pdf_path))
+        encoded = json.dumps(asdict(parsed), ensure_ascii=False).encode("utf-8")
+        if len(encoded) > MAX_PARSE_RESULT_BYTES:
+            raise RuntimeError("paper parse result exceeded the size limit")
+        Path(result_path).write_bytes(encoded)
+    except Exception as exc:
+        message = str(exc).strip() or "Docling 解析子进程失败。"
+        retryable = "未安装" not in message and "requirements.txt" not in message
+        _write_parse_result(
+            result_path,
+            {
+                "error_code": "paper_parse_dependency_missing" if not retryable else "paper_parse_process_failed",
+                "error_message": message[:500],
+                "retryable": retryable,
+            },
+        )
+        raise
 
 
 class PaperProcessingExecutor:
@@ -420,6 +440,14 @@ class PaperProcessingExecutor:
                         raise PaperProcessingConflict("paper processing lease lost")
                     next_heartbeat = time.monotonic() + self.heartbeat_seconds
             process.join(timeout=0)
+            if result_path.is_file():
+                payload = json.loads(result_path.read_text(encoding="utf-8"))
+                if isinstance(payload, dict) and "error_message" in payload:
+                    raise PaperProcessingError(
+                        str(payload.get("error_code") or "paper_parse_process_failed"),
+                        str(payload.get("error_message") or "论文 PDF 解析进程失败。"),
+                        retryable=bool(payload.get("retryable", True)),
+                    )
             if process.exitcode != 0 or not result_path.is_file():
                 raise PaperProcessingError(
                     "paper_parse_process_failed",
