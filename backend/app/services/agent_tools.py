@@ -19,8 +19,7 @@ from .context_indexes import (
     workspace_contains_accessible_paper,
 )
 from .paper_tools import PaperToolbox
-from .research_contracts import canonical_arxiv_id
-from .sources.arxiv import fetch_arxiv_papers
+from .sources.arxiv import canonical_arxiv_id, fetch_arxiv_papers
 
 
 class AgentToolInput(BaseModel):

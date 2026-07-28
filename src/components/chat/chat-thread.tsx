@@ -293,7 +293,6 @@ function ToolCallCard({ toolName, args, result, isError }: ToolCallMessagePartPr
 
 function AssistantMessage() {
   const MarkdownText = () => <MarkdownTextPrimitive />
-  const hasResearchRun = useAuiState((state) => state.message.content.some((part) => part.type === "data" && part.name === "research-run"))
   return (
     <MessagePrimitive.Root className="group mx-auto grid w-full max-w-3xl gap-2 px-3 py-3">
       <div className="rounded-2xl rounded-bl-md border bg-card px-4 py-3 text-sm leading-7">
@@ -306,9 +305,9 @@ function AssistantMessage() {
       <div className="flex items-center gap-1">
         <BranchPicker />
         <ActionBarPrimitive.Root className="flex items-center gap-1" hideWhenRunning>
-          {!hasResearchRun ? <ActionBarPrimitive.Reload className="rounded p-1 text-muted-foreground hover:bg-muted max-md:min-h-11 max-md:min-w-11" aria-label="重新生成一个分支" title="重新生成一个分支">
+          <ActionBarPrimitive.Reload className="rounded p-1 text-muted-foreground hover:bg-muted max-md:min-h-11 max-md:min-w-11" aria-label="重新生成一个分支" title="重新生成一个分支">
             <RefreshCw className="size-3.5" />
-          </ActionBarPrimitive.Reload> : null}
+          </ActionBarPrimitive.Reload>
           <ActionBarPrimitive.Copy className="rounded p-1 text-muted-foreground hover:bg-muted max-md:min-h-11 max-md:min-w-11" aria-label="复制回答" title="复制回答">
             <Copy className="size-3.5" />
           </ActionBarPrimitive.Copy>

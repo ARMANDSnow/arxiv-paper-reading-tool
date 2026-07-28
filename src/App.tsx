@@ -9,9 +9,7 @@ const ChatPage = lazy(() => import("@/features/chat/page").then((module) => ({ d
 const LibraryPage = lazy(() => import("@/features/library/page").then((module) => ({ default: module.LibraryPage })))
 const PaperDetailPage = lazy(() => import("@/features/paper-detail/page").then((module) => ({ default: module.PaperDetailPage })))
 const PapersPage = lazy(() => import("@/features/papers/page").then((module) => ({ default: module.PapersPage })))
-const ResearchRunPage = lazy(() => import("@/features/research/run-page").then((module) => ({ default: module.ResearchRunPage })))
 const ResearchProjectPage = lazy(() => import("@/features/projects/project-page").then((module) => ({ default: module.ResearchProjectPage })))
-const ResearchReportPage = lazy(() => import("@/features/reports/page").then((module) => ({ default: module.ResearchReportPage })))
 const WorkspacesPage = lazy(() => import("@/features/workspaces/page").then((module) => ({ default: module.WorkspacesPage })))
 
 export default function App() {
@@ -34,8 +32,6 @@ export default function App() {
         <Route path="/library" element={<LibraryPage />} />
         <Route path="/workspaces" element={<WorkspacesPage />} />
         <Route path="/library/projects/:projectId" element={<ResearchProjectPage />} />
-        <Route path="/runs/:runId" element={<ResearchRunPage />} />
-        <Route path="/runs/:runId/reports/:version" element={<ResearchReportPage />} />
       </Route>
       </Routes>
     </Suspense>

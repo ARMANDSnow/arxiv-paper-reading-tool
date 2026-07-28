@@ -1,10 +1,10 @@
 import type {
   ChatMessageRepository, ChatThread, FolderRecommendation,
   GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperContextIndex, PaperProcessingEnqueueResult, PaperSection,
-  PaperDocument, PaperSummary, QaResponse, ResearchArtifact,
-  ResearchCitation, ResearchProject, ResearchProjectBacklink,
-  ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem, ResearchRun,
-  ResearchRunPaper, Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceContextIndex,
+  PaperDocument, PaperSummary, QaResponse,
+  ResearchProject, ResearchProjectBacklink,
+  ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem,
+  Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceContextIndex,
 } from "./types";
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -54,43 +54,6 @@ export async function logout(): Promise<void> {
     credentials: "include",
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-}
-
-export async function fetchResearchRuns(): Promise<ResearchRun[]> {
-  const data = await request<{ items: ResearchRun[] }>("/api/research/runs")
-  return data.items
-}
-
-export async function fetchResearchRun(runId: string): Promise<ResearchRun> {
-  return request<ResearchRun>(`/api/research/runs/${runId}`)
-}
-
-export async function fetchResearchArtifacts(runId: string): Promise<ResearchArtifact[]> {
-  const data = await request<{ items: ResearchArtifact[] }>(`/api/research/runs/${runId}/artifacts`)
-  return data.items
-}
-
-export async function fetchResearchRunPapers(runId: string): Promise<ResearchRunPaper[]> {
-  const data = await request<{ items: ResearchRunPaper[] }>(`/api/research/runs/${runId}/papers`)
-  return data.items
-}
-
-export async function fetchResearchCitations(runId: string): Promise<ResearchCitation[]> {
-  const data = await request<{ items: ResearchCitation[] }>(`/api/research/runs/${runId}/citations`)
-  return data.items
-}
-
-export async function fetchResearchCitationEvidence(runId: string, citationId: string): Promise<ResearchCitation> {
-  return request<ResearchCitation>(`/api/research/runs/${runId}/citations/${citationId}/evidence`)
-}
-
-export async function fetchResearchReports(runId: string): Promise<ResearchArtifact[]> {
-  const data = await request<{ items: ResearchArtifact[] }>(`/api/research/runs/${runId}/reports`)
-  return data.items
-}
-
-export async function regenerateResearchReport(runId: string): Promise<ResearchRun> {
-  return request<ResearchRun>(`/api/research/runs/${runId}/report-regeneration`, { method: "POST" })
 }
 
 export async function fetchResearchProjects(status?: "active" | "archived"): Promise<ResearchProject[]> {
@@ -163,47 +126,7 @@ export async function fetchResearchProjectBacklinks(item: ResearchProjectItemInp
 }
 
 export async function fetchResearchReportLibrary(): Promise<ResearchReportLibraryItem[]> {
-  const runs = (await fetchResearchRuns()).filter((run) => run.mode === "topic")
-  const groups = await Promise.all(runs.map(async (run) => {
-    try {
-      const reports = await fetchResearchReports(run.id)
-      return reports.map((artifact) => {
-        const content = artifact.content as Partial<{ title: string; topic: string }>
-        return {
-          artifact_id: artifact.id, artifact_version: artifact.version, run_id: run.id, run_title: run.title,
-          title: content.title ?? "未命名报告", topic: content.topic ?? run.goal,
-          status: artifact.status === "stale" ? "stale" : "completed", is_current: artifact.is_current,
-          created_at: artifact.created_at, updated_at: artifact.updated_at,
-        } satisfies ResearchReportLibraryItem
-      })
-    } catch { return [] }
-  }))
-  return groups.flat().sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-}
-
-export async function createResearchRun(payload: {
-  title: string
-  goal: string
-  thread_id?: string
-}): Promise<ResearchRun> {
-  return request<ResearchRun>("/api/research/runs", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  })
-}
-
-export async function controlResearchRun(
-  runId: string,
-  action: "pause" | "resume" | "cancel" | "retry",
-): Promise<ResearchRun> {
-  return request<ResearchRun>(`/api/research/runs/${runId}/${action}`, { method: "POST" })
-}
-
-export async function resolveResearchDecision(decisionId: string, optionId: string): Promise<ResearchRun> {
-  return request<ResearchRun>(`/api/research/decisions/${decisionId}/resolve`, {
-    method: "POST",
-    body: JSON.stringify({ option_id: optionId }),
-  })
+  return []
 }
 
 export async function fetchStats(): Promise<Stats> {

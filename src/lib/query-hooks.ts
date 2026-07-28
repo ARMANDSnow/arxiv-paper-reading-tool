@@ -27,17 +27,6 @@ import {
   toggleFavorite,
   uploadPaper,
   fetchCurrentUser,
-  fetchResearchRun,
-  fetchResearchRuns,
-  fetchResearchArtifacts,
-  fetchResearchRunPapers,
-  fetchResearchCitations,
-  fetchResearchCitationEvidence,
-  fetchResearchReports,
-  regenerateResearchReport,
-  createResearchRun,
-  controlResearchRun,
-  resolveResearchDecision,
   fetchGeneralChatThreads,
   createGeneralChatThread,
   updateChatThreadTitle,
@@ -63,7 +52,7 @@ import {
   deleteWorkspace,
 } from "@/api"
 import type {
-  ResearchProjectItemInput, ResearchRun,
+  ResearchProjectItemInput,
 } from "@/types"
 
 export type PaperFilters = {
@@ -97,10 +86,6 @@ export const queryKeys = {
   subscriptions: ["subscriptions"] as const,
   libraryFolders: ["library-folders"] as const,
   libraryItems: (folderId?: number) => ["library-items", folderId ?? "all"] as const,
-  researchRuns: ["research-runs"] as const,
-  researchRun: (id: string) => ["research-run", id] as const,
-  researchArtifacts: (id: string) => ["research-artifacts", id] as const,
-  researchRunPapers: (id: string) => ["research-run-papers", id] as const,
   researchProjects: (status?: "active" | "archived") => ["research-projects", status ?? "all"] as const,
   researchProject: (id: string) => ["research-project", id] as const,
   researchProjectItems: (id: string) => ["research-project", id, "items"] as const,
@@ -302,139 +287,6 @@ export function useCurrentUserQuery() {
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: true,
-  })
-}
-
-export function useResearchRunsQuery() {
-  const queryClient = useQueryClient()
-  const query = useQuery({
-    queryKey: queryKeys.researchRuns,
-    queryFn: fetchResearchRuns,
-    refetchInterval: (query) =>
-      query.state.data?.some((run) => ["queued", "running", "cancelling"].includes(run.status))
-        ? 1_000
-        : false,
-  })
-  useEffect(() => {
-    for (const run of query.data ?? []) {
-      const current = queryClient.getQueryData<ResearchRun>(queryKeys.researchRun(run.id))
-      if (current && current.state_version < run.state_version) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.researchRun(run.id) })
-      }
-    }
-  }, [query.data, queryClient])
-  return query
-}
-
-export function useResearchRunQuery(id: string) {
-  return useQuery<ResearchRun>({
-    queryKey: queryKeys.researchRun(id),
-    queryFn: () => fetchResearchRun(id),
-    enabled: id.length > 0,
-    structuralSharing: (previous: unknown, incoming: unknown) => {
-      const current = previous as ResearchRun | undefined
-      const next = incoming as ResearchRun
-      return current && current.state_version > next.state_version ? current : next
-    },
-  })
-}
-
-export function useResearchArtifactsQuery(id: string) {
-  return useQuery({
-    queryKey: queryKeys.researchArtifacts(id),
-    queryFn: () => fetchResearchArtifacts(id),
-    enabled: id.length > 0,
-  })
-}
-
-export function useResearchRunPapersQuery(id: string) {
-  return useQuery({
-    queryKey: queryKeys.researchRunPapers(id),
-    queryFn: () => fetchResearchRunPapers(id),
-    enabled: id.length > 0,
-  })
-}
-
-export function useResearchCitationsQuery(id: string) {
-  return useQuery({
-    queryKey: [...queryKeys.researchRun(id), "citations"],
-    queryFn: () => fetchResearchCitations(id),
-    enabled: id.length > 0,
-    refetchOnWindowFocus: "always",
-    refetchInterval: 5_000,
-    refetchIntervalInBackground: false,
-  })
-}
-
-export function useResearchReportsQuery(id: string) {
-  return useQuery({
-    queryKey: [...queryKeys.researchRun(id), "reports"],
-    queryFn: () => fetchResearchReports(id),
-    enabled: id.length > 0,
-    refetchOnWindowFocus: "always",
-    refetchInterval: 5_000,
-    refetchIntervalInBackground: false,
-  })
-}
-
-export function useResearchCitationEvidenceQuery(runId: string, citationId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: [...queryKeys.researchRun(runId), "citation", citationId, "evidence"],
-    queryFn: () => fetchResearchCitationEvidence(runId, citationId),
-    enabled: enabled && runId.length > 0 && citationId.length > 0,
-    staleTime: 0,
-    refetchInterval: enabled ? 5_000 : false,
-    refetchIntervalInBackground: false,
-  })
-}
-
-export function useRegenerateResearchReportMutation(runId: string) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: () => regenerateResearchReport(runId),
-    onSuccess: (run) => {
-      queryClient.setQueryData(queryKeys.researchRun(runId), run)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.researchRun(runId) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.researchArtifacts(runId) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.researchRuns })
-    },
-  })
-}
-
-export function useCreateResearchRunMutation() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: createResearchRun,
-    onSuccess: (run) => {
-      queryClient.setQueryData(queryKeys.researchRun(run.id), run)
-      queryClient.invalidateQueries({ queryKey: queryKeys.researchRuns })
-    },
-  })
-}
-
-export function useResearchRunControlMutation(runId: string) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (action: "pause" | "resume" | "cancel" | "retry") =>
-      controlResearchRun(runId, action),
-    onSuccess: (run) => {
-      queryClient.setQueryData(queryKeys.researchRun(run.id), run)
-      queryClient.invalidateQueries({ queryKey: queryKeys.researchRuns })
-    },
-  })
-}
-
-export function useResolveResearchDecisionMutation(runId: string, projectId?: string) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ decisionId, optionId }: { decisionId: string; optionId: string }) =>
-      resolveResearchDecision(decisionId, optionId),
-    onSuccess: (run) => {
-      queryClient.setQueryData(queryKeys.researchRun(runId), (previous: typeof run | undefined) =>
-        previous && previous.state_version > run.state_version ? previous : run)
-      queryClient.invalidateQueries({ queryKey: queryKeys.researchRuns })
-      if (projectId) queryClient.invalidateQueries({ queryKey: queryKeys.researchProject(projectId) })
-    },
   })
 }
 

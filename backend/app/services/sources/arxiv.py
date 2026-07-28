@@ -9,7 +9,19 @@ import re
 import xml.etree.ElementTree as ET
 
 from ...models import PaperCandidate, PaperSource
-from ..research_contracts import canonical_arxiv_id
+
+
+def canonical_arxiv_id(value: str) -> str:
+    cleaned = value.strip()
+    if "/abs/" in cleaned:
+        cleaned = cleaned.split("/abs/", 1)[1]
+    elif cleaned.startswith("http://") or cleaned.startswith("https://"):
+        cleaned = cleaned.rstrip("/").rsplit("/", 1)[-1]
+    cleaned = cleaned.strip("/")
+    cleaned = re.sub(r"v\d+$", "", cleaned, flags=re.IGNORECASE)
+    if not cleaned or len(cleaned) > 100 or not re.fullmatch(r"[A-Za-z0-9./-]+", cleaned):
+        raise ValueError("invalid arXiv identifier")
+    return cleaned
 
 
 ARXIV_API = "https://export.arxiv.org/api/query"

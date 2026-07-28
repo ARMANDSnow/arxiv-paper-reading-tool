@@ -20,7 +20,6 @@ import { AppEmptyState } from "@/components/common/empty-state"
 import { LoadingState } from "@/components/common/loading-state"
 import { MarkdownBlock } from "@/components/common/markdown-block"
 import { PreparationBadge } from "@/components/common/status-badge"
-import { AddToProjectDialog } from "@/components/research/add-to-project-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -160,7 +159,6 @@ export function PaperDetailPage() {
             </div>
           </div>
           <div className="flex flex-wrap items-start gap-2 lg:justify-end">
-            <AddToProjectDialog item={{ item_type: "paper", paper_id: paper.id }} />
             <Button variant={paper.is_favorite ? "secondary" : "outline"} size="icon" className="size-11" onClick={onFavorite} disabled={busy} aria-label={paper.is_favorite ? "取消收藏" : "收藏"} aria-pressed={paper.is_favorite}>
               <Star className={cn("size-4", paper.is_favorite && "fill-current")} />
             </Button>

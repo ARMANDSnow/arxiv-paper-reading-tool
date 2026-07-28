@@ -131,18 +131,15 @@ function RecentChats() {
       },
     )
   }
-  const openThread = (threadId: string, mode?: "deep_research") => {
+  const openThread = (threadId: string) => {
     setOpenMobile(false)
-    navigate(`/?thread=${encodeURIComponent(threadId)}${mode ? `&mode=${mode}` : ""}`)
+    navigate(`/?thread=${encodeURIComponent(threadId)}`)
   }
   const createGeneralChat = () => createThread.mutate(undefined, { onSuccess: (thread) => openThread(thread.id) })
-  const createResearchChat = () => createThread.mutate("新研究", {
-    onSuccess: (thread) => openThread(thread.id, "deep_research"),
-  })
   return (
     <SidebarGroup className="min-h-0 flex-1">
       <SidebarGroupContent className="flex min-h-0 flex-col gap-2">
-        <Button className="min-h-11 w-full justify-start" onClick={createResearchChat} disabled={createThread.isPending}><Plus className="size-4" />新建研究</Button>
+        <Button className="min-h-11 w-full justify-start" onClick={createGeneralChat} disabled={createThread.isPending}><Plus className="size-4" />新建对话</Button>
         <div className="flex items-center justify-between px-2 pt-2"><p className="text-xs font-medium text-sidebar-foreground/60">最近对话</p><div className="flex items-center gap-1"><span className="text-[11px] text-sidebar-foreground/50">{threads.data?.length ?? 0}</span><Button aria-label={"\u65b0\u5efa\u5bf9\u8bdd"} size="icon-xs" variant="ghost" disabled={createThread.isPending} onClick={createGeneralChat}><MessageSquarePlus /></Button></div></div>
         <div className="grid min-h-0 flex-1 content-start gap-1 overflow-y-auto overscroll-contain pr-1">
           {(threads.data ?? []).map((thread) => {
@@ -193,9 +190,7 @@ export function AppShell() {
   const queryClient = useQueryClient()
   const userQuery = useCurrentUserQuery()
   const location = useLocation()
-  const header = location.pathname.startsWith("/runs/")
-    ? { title: "Research Run", description: "可恢复任务与执行步骤" }
-    : location.pathname.startsWith("/papers")
+  const header = location.pathname.startsWith("/papers")
       ? { title: "论文库", description: "检索、导入与阅读论文" }
       : location.pathname.startsWith("/library")
         ? { title: "我的资料库", description: "收藏与研究资料" }
