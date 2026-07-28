@@ -7,6 +7,7 @@ Agent 续写入口：
 
 | Iteration | Title | Status | Notes |
 | --- | --- | --- | --- |
+| [iter20](iteration_iter20_context-engineering-design.md) | Task 3 Context Engineering 方案设计 | Design Complete | 彻底废止 RAG/Chunk，基于 PaperSection 设计 L1/L2/L3 Workspace 上下文、Section Evidence、可追溯会话压缩、事实核验与分阶段实施方案；尚未进入代码实现。 |
 | [iter19](iteration_iter19_generic_agent_runtime.md) | 通用 Agent Runtime 与统一 Chat | Complete | 复用 assistant-ui Chatbox，建立无业务语义 Loop、五个最小工具与 Skill Loader，Deep Research 不再创建固定 17 步 topic Run；98 项定向测试、strict mypy 与 build 通过。 |
 | [iter18](iteration_iter18_workspace-chat-context.md) | Workspace Chat Context | Complete | Owner-only Workspace context, composer-level pre-message binding, and persisted Chat context. |
 | [iter17](iteration_iter17_async-paper-processing.md) | 去 Agent 化与异步论文加工基建 | Complete | schema v10 持久化加工任务；手动导入/上传后自动异步下载、子进程 Docling、分块索引，含总超时、租约栅栏、有界重试和失败隔离；158 tests、mypy、build 通过。 |
