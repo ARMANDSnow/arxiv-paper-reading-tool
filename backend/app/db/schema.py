@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from ..config import DEFAULT_CHAT_HISTORY_TOKEN_BUDGET
 from .connection import connect
 from .migrations import (
     V3_MIGRATION,
@@ -861,7 +862,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
             title TEXT NOT NULL DEFAULT '新对话',
             active_leaf_id TEXT,
-            message_token_limit INTEGER NOT NULL DEFAULT 12000,
+            message_token_limit INTEGER NOT NULL DEFAULT __CHAT_HISTORY_TOKEN_BUDGET__,
             archived INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -957,7 +958,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_library_items_folder ON library_items(user_id, folder_id);
         CREATE INDEX IF NOT EXISTS idx_paper_uploads_owner ON paper_uploads(owner_user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_paper_uploads_visibility ON paper_uploads(visibility, moderation_status);
-        """
+        """.replace(
+            "__CHAT_HISTORY_TOKEN_BUDGET__",
+            str(DEFAULT_CHAT_HISTORY_TOKEN_BUDGET),
+        )
     )
     conn.executescript(RESEARCH_SCHEMA_SQL.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ").replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ").replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS "))
     conn.executescript(RESEARCH_DATA_SCHEMA_SQL.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ").replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ").replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS "))

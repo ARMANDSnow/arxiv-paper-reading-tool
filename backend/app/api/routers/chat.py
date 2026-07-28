@@ -170,9 +170,7 @@ def start_chat_run(payload: ChatRunRequest, user: CurrentUser) -> StreamingRespo
                 parent_message_id=payload.parent_message_id,
                 assistant_message_id=payload.assistant_message_id,
                 source_message_id=payload.source_message_id,
-                message_token_limit=payload.message_token_limit,
                 operation=payload.operation,
-                agent_mode=payload.agent_mode,
                 user_id=user.id,
             )
         except ValueError as exc:

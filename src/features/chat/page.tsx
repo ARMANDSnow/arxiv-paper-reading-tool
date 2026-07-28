@@ -5,7 +5,6 @@ import { toast } from "sonner"
 import { ChatThread } from "@/components/chat/chat-thread"
 import { Button } from "@/components/ui/button"
 import { useCreateGeneralChatThreadMutation, useGeneralChatThreadsQuery } from "@/lib/query-hooks"
-import type { ChatRouteMode } from "@/types"
 
 export function ChatPage() {
   const [params, setParams] = useSearchParams()
@@ -28,8 +27,6 @@ export function ChatPage() {
     if (selected && selected.id !== requestedThreadId) setParams((current) => { current.set("thread", selected.id); return current }, { replace: true })
   }, [requestedThreadId, selected, setParams])
 
-  const initialMode = (params.get("mode") === "deep_research" ? "deep_research" : params.get("mode") === "normal" ? "normal" : "auto") as ChatRouteMode
-
   return (
     <section className="flex h-[calc(100dvh-4rem)] min-h-[540px] min-w-0 flex-col overflow-hidden bg-card">
       <div className="flex min-h-12 items-center border-b px-3 md:hidden">
@@ -42,11 +39,9 @@ export function ChatPage() {
           key={selected.id}
           thread={selected}
           emptyTitle="今天想研究什么？"
-          emptyDescription="所有模式共用当前对话；深度研究会按需搜索、读取论文或加载 Skill。"
+          emptyDescription="直接开始对话；需要时会自动搜索、读取论文或加载 Skill。"
           placeholder="输入问题，Enter 发送…"
           hero
-          initialMode={initialMode}
-          routingEnabled
           workspaceSelectionEnabled
         />
       ) : (

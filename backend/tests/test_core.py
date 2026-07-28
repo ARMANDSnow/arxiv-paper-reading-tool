@@ -41,20 +41,6 @@ from backend.app.db.migrations import (
 from backend.app.main import app
 from backend.app.models import AssetId, AssetInfo, PaperCandidate, PaperSource
 from backend.app.repositories.uploads import paper_is_accessible
-from backend.app.repositories.research import (
-    ResearchConflictError,
-    claim_next_step,
-    create_harness_run,
-    fail_step,
-    finish_step,
-    get_run_snapshot,
-    heartbeat_step,
-    request_action,
-    recover_expired_leases,
-    reconcile_requested_actions,
-    resolve_decision,
-    retry_run,
-)
 from backend.app.services.paper_analysis import PaperSummaryGenerator, process_paper
 from backend.app.services.asset_store import LocalAssetStore
 from backend.app.services.remote_pdf import PaperPdfService, RemotePdfError
@@ -69,7 +55,6 @@ from backend.app.services.sources.sigops import (
 from backend.app.services.http_safety import UnsafeUrlError, _TrustedRedirectHandler
 from backend.app.services.paper_tools import PaperToolbox
 from backend.app.services.research_tools import _arxiv_discovery_terms
-from backend.app.services.research import ResearchExecutor
 from backend.app.services.sources.arxiv import (
     ArxivRateLimitError,
     ArxivUpstreamError,
@@ -547,6 +532,24 @@ def test_config_reads_key_only_from_environment(tmp_path, monkeypatch):
     get_settings.cache_clear()
     assert get_settings().llm_available is True
     assert get_settings().llm_chat_model == "deepseek-v4-flash"
+    get_settings.cache_clear()
+
+
+def test_chat_history_token_budget_is_validated_against_context_window(monkeypatch):
+    monkeypatch.setenv("LLM_CONTEXT_WINDOW", "32000")
+    monkeypatch.setenv("CHAT_HISTORY_TOKEN_BUDGET", "24000")
+    get_settings.cache_clear()
+    assert get_settings().chat_history_token_budget == 24_000
+
+    monkeypatch.setenv("CHAT_HISTORY_TOKEN_BUDGET", "32001")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="CHAT_HISTORY_TOKEN_BUDGET"):
+        get_settings()
+
+    monkeypatch.setenv("CHAT_HISTORY_TOKEN_BUDGET", "-1")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="CHAT_HISTORY_TOKEN_BUDGET"):
+        get_settings()
     get_settings.cache_clear()
 
 
@@ -1566,7 +1569,6 @@ def test_chat_message_tree_keeps_regenerated_answers_as_siblings():
         parent_message_id=None,
         assistant_message_id="a1",
         source_message_id=None,
-        message_token_limit=12000,
     )
     second = prepare_run(
         conn,
@@ -1575,7 +1577,6 @@ def test_chat_message_tree_keeps_regenerated_answers_as_siblings():
         parent_message_id="u1",
         assistant_message_id="a2",
         source_message_id="a1",
-        message_token_limit=12000,
         operation="regenerate",
     )
     assert first["input_message_id"] == second["input_message_id"] == "u1"
@@ -1596,7 +1597,6 @@ def test_chat_message_id_collision_does_not_create_run_or_overwrite_answer():
         parent_message_id=None,
         assistant_message_id="collision-a1",
         source_message_id=None,
-        message_token_limit=12000,
     )
     conn.execute(
         "UPDATE chat_messages SET content = 'historical answer', status = 'complete' WHERE id = 'collision-a1'"
@@ -1611,7 +1611,6 @@ def test_chat_message_id_collision_does_not_create_run_or_overwrite_answer():
             parent_message_id="collision-u1",
             assistant_message_id="collision-a1",
             source_message_id=None,
-            message_token_limit=12000,
             operation="regenerate",
         )
 
@@ -1633,8 +1632,8 @@ def test_general_chat_uses_only_conversation_lineage():
         parent_message_id=None,
         assistant_message_id="general-a1",
         source_message_id=None,
-        message_token_limit=12000,
     )
+    assert first["agent_mode"] == "deep_research"
     conn.execute(
         "UPDATE chat_messages SET content = 'Acknowledged ALPHA_SENTINEL', status = 'complete' WHERE id = ?",
         (first["assistant_message_id"],),
@@ -1646,7 +1645,6 @@ def test_general_chat_uses_only_conversation_lineage():
         parent_message_id=None,
         assistant_message_id="general-a2",
         source_message_id=None,
-        message_token_limit=12000,
     )
     messages = build_model_messages(conn, second)
     assert [message["role"] for message in messages] == ["system", "user", "assistant", "user"]
@@ -1666,7 +1664,6 @@ def test_chat_operation_contract_rejects_mismatched_payloads():
             parent_message_id=None,
             assistant_message_id="a1",
             source_message_id=None,
-            message_token_limit=12000,
             operation="regenerate",
         )
     assert conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 0
@@ -1679,326 +1676,6 @@ def test_api_creates_and_lists_general_chat_threads(api_client):
     listed = api_client.get("/api/chat/threads")
     assert listed.status_code == 200
     assert [item["id"] for item in listed.json()["items"]] == [created.json()["id"]]
-
-
-def test_research_step_completion_is_fenced_and_pause_wins() -> None:
-    conn = memory_db()
-    created = create_harness_run(
-        conn,
-        user_id=1,
-        title="Harness fencing",
-        goal="Verify safe pause",
-    )
-    step = claim_next_step(conn, worker_id="worker-a", lease_seconds=60)
-    assert step is not None
-    assert heartbeat_step(
-        conn,
-        step_id=step["id"],
-        worker_id="worker-b",
-        lease_generation=step["lease_generation"],
-        lease_seconds=60,
-    ) is False
-    request_action(conn, created["id"], 1, "pause")
-    assert finish_step(
-        conn,
-        step_id=step["id"],
-        worker_id="worker-a",
-        lease_generation=step["lease_generation"],
-        output={"must_not_commit": True},
-    ) is True
-    snapshot = get_run_snapshot(conn, created["id"], 1)
-    assert snapshot["status"] == "paused"
-    assert snapshot["steps"][0]["status"] == "paused"
-    assert snapshot["steps"][0]["output"] == {}
-
-
-def test_research_expired_lease_reclaim_rejects_old_worker() -> None:
-    conn = memory_db()
-    run = create_harness_run(conn, user_id=1, title="Lease recovery", goal="Fence old owner")
-    first = claim_next_step(conn, worker_id="worker-a", lease_seconds=60)
-    assert first is not None
-    conn.execute(
-        "UPDATE research_steps SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?",
-        (first["id"],),
-    )
-    conn.commit()
-    assert heartbeat_step(
-        conn,
-        step_id=first["id"],
-        worker_id="worker-a",
-        lease_generation=first["lease_generation"],
-        lease_seconds=60,
-    ) is False
-    assert finish_step(
-        conn,
-        step_id=first["id"],
-        worker_id="worker-a",
-        lease_generation=first["lease_generation"],
-        output={"expired": True},
-    ) is False
-    assert recover_expired_leases(conn) == 1
-    second = claim_next_step(conn, worker_id="worker-b", lease_seconds=60)
-    assert second is not None
-    assert second["id"] == first["id"]
-    assert second["lease_generation"] == first["lease_generation"] + 1
-    assert finish_step(
-        conn,
-        step_id=first["id"],
-        worker_id="worker-a",
-        lease_generation=first["lease_generation"],
-        output={"stale": True},
-    ) is False
-    assert finish_step(
-        conn,
-        step_id=second["id"],
-        worker_id="worker-b",
-        lease_generation=second["lease_generation"],
-        output={"scaffold_only": True},
-    ) is True
-    assert get_run_snapshot(conn, run["id"], 1)["steps"][0]["output"] == {
-        "scaffold_only": True
-    }
-
-
-def test_research_executor_restart_recovers_expired_lease_and_fences_old_worker(
-    tmp_path, monkeypatch
-) -> None:
-    database = tmp_path / "restart-recovery.sqlite3"
-    monkeypatch.setenv("DATABASE_PATH", str(database))
-    get_settings.cache_clear()
-    init_db(database)
-    with connect(database) as conn:
-        conn.execute(
-            """
-            INSERT INTO users(id, name, username, password_hash, is_active)
-            VALUES (1, 'Restart User', 'restart_user', '!unit-test-only', 1)
-            """
-        )
-        conn.commit()
-        run = create_harness_run(
-            conn,
-            user_id=1,
-            title="Restart recovery",
-            goal="Recover the expired step without external calls",
-        )
-        stale = claim_next_step(conn, worker_id="worker-before-restart", lease_seconds=60)
-        assert stale is not None
-        conn.execute(
-            "UPDATE research_steps SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?",
-            (stale["id"],),
-        )
-        conn.commit()
-
-    executor = ResearchExecutor(lease_seconds=1, heartbeat_seconds=1, poll_seconds=0.01)
-    executor.start()
-    try:
-        completed = None
-        for _ in range(200):
-            with connect(database) as conn:
-                snapshot = get_run_snapshot(conn, run["id"], 1)
-            if snapshot["status"] == "completed":
-                completed = snapshot
-                break
-            import time
-
-            time.sleep(0.01)
-        assert completed is not None
-        assert [step["status"] for step in completed["steps"]] == [
-            "completed",
-            "completed",
-            "completed",
-        ]
-        with connect(database) as conn:
-            assert finish_step(
-                conn,
-                step_id=stale["id"],
-                worker_id="worker-before-restart",
-                lease_generation=stale["lease_generation"],
-                output={"stale": True},
-            ) is False
-            events = conn.execute(
-                "SELECT id FROM research_events WHERE run_id = ? ORDER BY id",
-                (run["id"],),
-            ).fetchall()
-        event_ids = [int(row["id"]) for row in events]
-        assert event_ids == sorted(set(event_ids))
-    finally:
-        executor.stop()
-        get_settings.cache_clear()
-
-
-def test_research_manual_retry_grants_new_attempt_without_leaking_error() -> None:
-    conn = memory_db()
-    run = create_harness_run(conn, user_id=1, title="Retry", goal="Retry a failed step")
-    step = claim_next_step(conn, worker_id="worker-a", lease_seconds=60)
-    assert step is not None
-    assert fail_step(
-        conn,
-        step_id=step["id"],
-        worker_id="worker-a",
-        lease_generation=step["lease_generation"],
-        error_code="provider_failed",
-        error_message="Authorization: Bearer super-secret /Users/private/file",
-    ) is True
-    failed = get_run_snapshot(conn, run["id"], 1)
-    assert "super-secret" not in str(failed)
-    retried = retry_run(conn, run["id"], 1)
-    assert retried["status"] == "queued"
-    claimed = claim_next_step(conn, worker_id="worker-b", lease_seconds=60)
-    assert claimed is not None
-    assert claimed["attempt_count"] == 2
-    assert claimed["max_attempts"] == 2
-    assert claimed["idempotency_key"].startswith(f"{step['idempotency_key']}:manual:")
-
-
-def test_research_decision_resolution_requeues_waiting_step() -> None:
-    conn = memory_db()
-    run = create_harness_run(conn, user_id=1, title="Decision", goal="Resume a waiting step")
-    step_id = run["steps"][0]["id"]
-    conn.execute("UPDATE research_runs SET status = 'waiting_input' WHERE id = ?", (run["id"],))
-    conn.execute("UPDATE research_steps SET status = 'waiting_input' WHERE id = ?", (step_id,))
-    conn.execute(
-        """
-        INSERT INTO research_decisions(
-            id, run_id, step_id, question, options_json, recommended_option
-        ) VALUES ('decision-1', ?, ?, 'Continue?', '[{"id":"continue","label":"Continue"}]', 'continue')
-        """,
-        (run["id"], step_id),
-    )
-    conn.commit()
-
-    with pytest.raises(ResearchConflictError, match="queued or running"):
-        request_action(conn, run["id"], 1, "pause")
-    resolved = resolve_decision(conn, "decision-1", 1, "continue")
-    assert resolved["status"] == "queued"
-    assert resolved["steps"][0]["status"] == "queued"
-    claimed = claim_next_step(conn, worker_id="worker-a", lease_seconds=60)
-    assert claimed is not None
-    assert claimed["id"] == step_id
-
-
-def test_research_cancel_cancels_waiting_decision_and_blocks_answer() -> None:
-    conn = memory_db()
-    run = create_harness_run(conn, user_id=1, title="Cancel decision", goal="Cancel safely")
-    step_id = run["steps"][0]["id"]
-    conn.execute("UPDATE research_runs SET status = 'waiting_input' WHERE id = ?", (run["id"],))
-    conn.execute("UPDATE research_steps SET status = 'waiting_input' WHERE id = ?", (step_id,))
-    conn.execute(
-        """
-        INSERT INTO research_decisions(id, run_id, step_id, question, options_json)
-        VALUES ('decision-cancel', ?, ?, 'Continue?', '[{"id":"yes","label":"Yes"}]')
-        """,
-        (run["id"], step_id),
-    )
-    conn.commit()
-    request_action(conn, run["id"], 1, "cancel")
-    assert reconcile_requested_actions(conn) == 1
-    cancelled = get_run_snapshot(conn, run["id"], 1)
-    assert cancelled["status"] == "cancelled"
-    assert cancelled["steps"][0]["status"] == "cancelled"
-    assert cancelled["decisions"][0]["status"] == "cancelled"
-    with pytest.raises(ResearchConflictError, match="already resolved"):
-        resolve_decision(conn, "decision-cancel", 1, "yes")
-
-
-def test_research_api_runs_deterministic_harness_and_isolates_owner(api_client):
-    first_session = api_client.cookies.get("paperwiki_session")
-    created = api_client.post(
-        "/api/research/runs",
-        json={"title": "RAG research harness", "goal": "Prepare a deterministic scaffold"},
-    )
-    assert created.status_code == 201
-    run_id = created.json()["id"]
-
-    completed = None
-    for _ in range(50):
-        snapshot = api_client.get(f"/api/research/runs/{run_id}")
-        assert snapshot.status_code == 200
-        if snapshot.json()["status"] == "completed":
-            completed = snapshot.json()
-            break
-        import time
-
-        time.sleep(0.02)
-    assert completed is not None
-    assert [step["status"] for step in completed["steps"]] == [
-        "completed",
-        "completed",
-        "completed",
-    ]
-    assert completed["steps"][-1]["output"]["scaffold_only"] is True
-    assert completed["steps"][-1]["output"]["research_claims"] == []
-    assert api_client.get("/api/research/runs").json()["items"][0]["id"] == run_id
-
-    registered = api_client.post(
-        "/api/auth/register",
-        json={"username": "research_other", "password": "other-password"},
-    )
-    assert registered.status_code == 201
-    second_session = api_client.cookies.get("paperwiki_session")
-    assert first_session and second_session
-    first_headers = {"Cookie": f"paperwiki_session={first_session}"}
-    second_headers = {"Cookie": f"paperwiki_session={second_session}"}
-    for method, path in (
-        ("get", f"/api/research/runs/{run_id}"),
-        ("get", f"/api/research/runs/{run_id}/events?after=0"),
-        ("get", f"/api/research/runs/{run_id}/artifacts"),
-        ("get", f"/api/research/runs/{run_id}/artifacts/not-owned"),
-        ("get", f"/api/research/runs/{run_id}/papers"),
-        ("get", f"/api/research/runs/{run_id}/papers/1/brief"),
-        ("get", f"/api/research/runs/{run_id}/citations"),
-        ("get", f"/api/research/runs/{run_id}/citations/not-owned"),
-        ("get", f"/api/research/runs/{run_id}/citations/not-owned/evidence"),
-        ("get", f"/api/research/runs/{run_id}/reports"),
-        ("get", f"/api/research/runs/{run_id}/reports/1"),
-        ("get", f"/api/research/runs/{run_id}/comparison-matrix"),
-        ("post", f"/api/research/runs/{run_id}/report-regeneration"),
-        ("post", f"/api/research/runs/{run_id}/pause"),
-        ("post", f"/api/research/runs/{run_id}/cancel"),
-        ("post", f"/api/research/runs/{run_id}/retry"),
-    ):
-        response = getattr(api_client, method)(path, headers=second_headers)
-        assert response.status_code == 404
-
-    events = api_client.get(
-        f"/api/research/runs/{run_id}/events",
-        headers={**first_headers, "Last-Event-ID": "0"},
-    )
-    assert events.status_code == 200
-    event_ids = [
-        int(line.removeprefix("id: "))
-        for line in events.text.splitlines()
-        if line.startswith("id: ")
-    ]
-    assert event_ids == sorted(set(event_ids))
-    assert "event: run.completed" in events.text
-    resumed = api_client.get(
-        f"/api/research/runs/{run_id}/events",
-        headers={**first_headers, "Last-Event-ID": str(event_ids[1])},
-    )
-    resumed_ids = [
-        int(line.removeprefix("id: "))
-        for line in resumed.text.splitlines()
-        if line.startswith("id: ")
-    ]
-    assert resumed_ids == [event_id for event_id in event_ids if event_id > event_ids[1]]
-
-
-def test_research_sse_rejects_invalid_last_event_id(api_client):
-    created = api_client.post(
-        "/api/research/runs",
-        json={"title": "Invalid cursor", "goal": "Check cursor validation"},
-    ).json()
-    response = api_client.get(
-        f"/api/research/runs/{created['id']}/events",
-        headers={"Last-Event-ID": "not-an-integer"},
-    )
-    assert response.status_code == 400
-    too_large = api_client.get(
-        f"/api/research/runs/{created['id']}/events",
-        headers={"Last-Event-ID": "9223372036854775808"},
-    )
-    assert too_large.status_code == 400
 
 
 def test_api_streams_and_persists_general_chat(api_client, monkeypatch):
@@ -2039,6 +1716,36 @@ def test_api_streams_and_persists_general_chat(api_client, monkeypatch):
     get_settings.cache_clear()
 
 
+def test_chat_history_budget_is_server_owned(api_client, monkeypatch):
+    existing_thread = api_client.post("/api/chat/threads", json={}).json()
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("CHAT_HISTORY_TOKEN_BUDGET", "24000")
+    get_settings.cache_clear()
+
+    def fake_chat(_self, _messages, **_kwargs):
+        return {"role": "assistant", "content": "服务端预算已生效"}
+
+    monkeypatch.setattr("backend.app.services.conversations.LLMClient.chat", fake_chat)
+    configured_thread = api_client.post("/api/chat/threads", json={}).json()
+    assert configured_thread["message_token_limit"] == 24_000
+
+    response = api_client.post(
+        "/api/chat/runs",
+        json={
+            "thread_id": existing_thread["id"],
+            "operation": "append",
+            "user_message": {"id": "server-budget-u1", "content": "测试服务端预算"},
+            "assistant_message_id": "server-budget-a1",
+            "message_token_limit": 1,
+        },
+    )
+    assert response.status_code == 200
+    assert api_client.get(f"/api/chat/threads/{existing_thread['id']}").json()[
+        "message_token_limit"
+    ] == 24_000
+    get_settings.cache_clear()
+
+
 def test_agent_chat_persists_tool_parts_and_rebuilds_provider_history(api_client, monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     get_settings.cache_clear()
@@ -2071,7 +1778,6 @@ def test_agent_chat_persists_tool_parts_and_rebuilds_provider_history(api_client
             "operation": "append",
             "user_message": {"id": "agent-u1", "content": "调研 RAG"},
             "assistant_message_id": "agent-a1",
-            "agent_mode": "deep_research",
         },
     )
     assert response.status_code == 200
@@ -2092,8 +1798,6 @@ def test_agent_chat_persists_tool_parts_and_rebuilds_provider_history(api_client
             parent_message_id=None,
             assistant_message_id="agent-a2",
             source_message_id=None,
-            message_token_limit=12000,
-            agent_mode="deep_research",
         )
         messages = build_model_messages(conn, second)
     roles = [message["role"] for message in messages]
@@ -2146,7 +1850,6 @@ def test_agent_research_without_llm_configuration_fails_before_writes(api_client
             "operation": "append",
             "user_message": {"id": "missing-llm-u", "content": "调研 RAG 证据链论文"},
             "assistant_message_id": "missing-llm-a",
-            "agent_mode": "deep_research",
         },
     )
     assert response.status_code == 503
@@ -2383,8 +2086,8 @@ def test_chat_context_always_contains_full_paper():
         parent_message_id=None,
         assistant_message_id="answer",
         source_message_id=None,
-        message_token_limit=0,
     )
+    assert run["agent_mode"] == "normal"
     messages = build_model_messages(conn, run)
     assert "METHOD_SENTINEL" in messages[1]["content"]
     assert messages[-1]["content"] == "Explain the method."

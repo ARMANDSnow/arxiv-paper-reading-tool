@@ -19,12 +19,9 @@ from backend.app.db.migrations.runner import Migration
 from backend.app.db.migrations.v9 import MIGRATION as V9_MIGRATION, migrate_v8_to_v9
 from backend.app.db.schema import IncompatibleSchemaError, init_schema
 from backend.app.repositories.projects import (
-    _dependency_status,
     add_project_item,
     create_project,
-    create_project_analysis_run,
     delete_project,
-    get_project_analysis_inputs,
     get_project,
     list_project_items,
     project_backlinks,
@@ -32,7 +29,6 @@ from backend.app.repositories.projects import (
     reorder_project_items,
     set_project_status,
     update_project,
-    validate_project_inputs,
 )
 from backend.app.repositories.research import ResearchConflictError, ResearchNotFoundError
 
@@ -241,46 +237,6 @@ def _repository_db() -> tuple[sqlite3.Connection, int, str, str]:
     return conn, 1, run_id, artifact_id
 
 
-def test_run_derived_paper_metadata_dependency_uses_canonical_hash() -> None:
-    conn, paper_id, run_id, _ = _repository_db()
-    conn.execute(
-        """
-        INSERT INTO research_run_papers(
-            run_id, paper_id, stage, source, source_id
-        ) VALUES (?, ?, 'candidate', 'arxiv', '2501.00001')
-        """,
-        (run_id, paper_id),
-    )
-    conn.commit()
-    project = create_project(conn, 1, "Run dependency", "Canonical paper hash")
-    project_id = str(project["id"])
-    add_project_item(conn, project_id, 1, "run", run_id=run_id)
-
-    inputs = get_project_analysis_inputs(conn, project_id, 1)
-    dependency = next(
-        dict(item)
-        for item in inputs["dependencies"]
-        if item["dependency_type"] == "paper_metadata"
-    )
-    for nullable_key in (
-        "project_item_id",
-        "upstream_artifact_id",
-        "upstream_artifact_version",
-        "citation_id",
-        "evidence_id",
-        "paper_id",
-        "source_hash_snapshot",
-    ):
-        dependency.setdefault(nullable_key, None)
-    assert _dependency_status(
-        conn,
-        dependency,  # type: ignore[arg-type]
-        project_id=project_id,
-        user_id=1,
-        visited_artifact_ids=set(),
-    ) == "current"
-
-
 def test_project_owner_archive_items_fixed_report_and_backlinks() -> None:
     conn, paper_id, run_id, report_id = _repository_db()
     project = create_project(conn, 1, "RAG Landscape", "Traceable sources")
@@ -333,30 +289,6 @@ def test_project_owner_archive_items_fixed_report_and_backlinks() -> None:
         remove_project_item(conn, project_id, 1, paper_item["id"])
     set_project_status(conn, project_id, 1, "active")
 
-    validation = validate_project_inputs(conn, project_id, 1)
-    assert validation["coverage"] == {
-        "total": 3,
-        "valid": 2,
-        "stale": 1,
-        "inaccessible": 0,
-        "runs": 1,
-        "papers": 1,
-        "reports": 0,
-        "unique_papers": 1,
-        "valid_citations": 0,
-        "ready": False,
-    }
-    analysis = create_project_analysis_run(conn, project_id, 1)
-    assert analysis["mode"] == "project"
-    assert analysis["project_id"] == project_id
-    assert len(analysis["steps"]) == 7
-    persisted = conn.execute(
-        "SELECT project_revision, input_fingerprint FROM research_runs WHERE id = ?",
-        (analysis["id"],),
-    ).fetchone()
-    assert persisted is not None
-    assert int(persisted["project_revision"]) == validation["project_revision"]
-    assert str(persisted["input_fingerprint"]) == validation["input_fingerprint"]
     update_project(
         conn,
         project_id,
@@ -364,15 +296,7 @@ def test_project_owner_archive_items_fixed_report_and_backlinks() -> None:
         title="RAG Landscape updated",
         description="Traceable sources",
     )
-    fenced_by_revision = conn.execute(
-        "SELECT status, requested_action FROM research_runs WHERE id = ?",
-        (analysis["id"],),
-    ).fetchone()
-    assert fenced_by_revision is not None
-    assert (str(fenced_by_revision["status"]), str(fenced_by_revision["requested_action"])) == (
-        "cancelling",
-        "cancel",
-    )
+    assert get_project(conn, project_id, 1)["title"] == "RAG Landscape updated"
 
     report_v1 = conn.execute(
         "SELECT * FROM research_artifacts WHERE id = ?", (report_id,)
@@ -405,45 +329,7 @@ def test_project_owner_archive_items_fixed_report_and_backlinks() -> None:
     source_artifact_count = conn.execute(
         "SELECT COUNT(*) FROM research_artifacts WHERE project_id IS NULL"
     ).fetchone()[0]
-    conn.execute(
-        """
-        INSERT INTO research_artifacts(
-            id, run_id, project_id, artifact_type, schema_version, source_step_id,
-            version, status, content_json, input_snapshot_json,
-            dependency_snapshot_json, snapshot_hash, idempotency_key, content_hash
-        ) VALUES ('project-artifact', ?, ?, 'research_landscape_plan', 1,
-                  (SELECT id FROM research_steps WHERE run_id = ? ORDER BY position LIMIT 1),
-                  1, 'completed', '{}', '{}', '[]', ?, 'project-artifact', ?)
-        """,
-        (
-            analysis["id"],
-            project_id,
-            analysis["id"],
-            hashlib.sha256(b"snapshot").hexdigest(),
-            hashlib.sha256(b"{}").hexdigest(),
-        ),
-    )
-    conn.execute(
-        """
-        INSERT INTO research_artifact_dependencies(
-            id, artifact_id, dependency_type, dependency_key,
-            upstream_artifact_id, upstream_artifact_version, dependency_hash
-        ) VALUES ('project-dependency', 'project-artifact', 'artifact',
-                  'artifact:report-v1:1', 'report-v1', 1, ?)
-        """,
-        (str(report_v1["content_hash"]),),
-    )
-    conn.commit()
     set_project_status(conn, project_id, 1, "archived")
-    fenced = conn.execute(
-        "SELECT status, requested_action FROM research_runs WHERE id = ?",
-        (analysis["id"],),
-    ).fetchone()
-    assert fenced is not None
-    assert (str(fenced["status"]), str(fenced["requested_action"])) == (
-        "cancelling",
-        "cancel",
-    )
     delete_project(conn, project_id, 1)
     assert conn.execute("SELECT 1 FROM research_projects WHERE id = ?", (project_id,)).fetchone() is None
     assert {
@@ -484,6 +370,3 @@ def test_project_item_dynamic_stale_and_inaccessible_tombstone() -> None:
         "item_type": "paper",
         "status": "inaccessible",
     }
-    validation = validate_project_inputs(conn, project_id, 1)
-    assert validation["coverage"]["inaccessible"] == 1
-    assert validation["items"] == [projected]

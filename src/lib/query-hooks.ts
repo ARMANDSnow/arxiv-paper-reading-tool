@@ -173,7 +173,6 @@ export function useAddResearchProjectItemMutation(projectId: string) {
     onSuccess: () => {
       invalidateResearchProject(queryClient, projectId)
       void queryClient.invalidateQueries({ queryKey: queryKeys.researchProjectItems(projectId) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.researchProjectCoverage(projectId) })
       void queryClient.invalidateQueries({ queryKey: ["research-project-backlinks"] })
     },
   })
@@ -186,7 +185,6 @@ export function useRemoveResearchProjectItemMutation(projectId: string) {
     onSuccess: () => {
       invalidateResearchProject(queryClient, projectId)
       void queryClient.invalidateQueries({ queryKey: queryKeys.researchProjectItems(projectId) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.researchProjectCoverage(projectId) })
     },
   })
 }
@@ -411,7 +409,7 @@ export function useResolveResearchDecisionMutation(runId: string, projectId?: st
       queryClient.setQueryData(queryKeys.researchRun(runId), (previous: typeof run | undefined) =>
         previous && previous.state_version > run.state_version ? previous : run)
       queryClient.invalidateQueries({ queryKey: queryKeys.researchRuns })
-      if (projectId) queryClient.invalidateQueries({ queryKey: queryKeys.researchProjectAnalysis(projectId) })
+      if (projectId) queryClient.invalidateQueries({ queryKey: queryKeys.researchProject(projectId) })
     },
   })
 }

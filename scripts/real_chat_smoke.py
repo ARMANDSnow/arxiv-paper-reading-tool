@@ -44,7 +44,6 @@ def main() -> int:
             parent_message_id=None,
             assistant_message_id="real-chat-assistant-1",
             source_message_id=None,
-            message_token_limit=12000,
             user_id=int(user["id"]),
         )
         events = list(stream_run(conn, run))

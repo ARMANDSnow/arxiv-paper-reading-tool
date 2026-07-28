@@ -5,6 +5,7 @@ import os
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
+DEFAULT_CHAT_HISTORY_TOKEN_BUDGET = 12_000
 
 
 class Settings:
@@ -31,6 +32,13 @@ class Settings:
         }
         self.llm_context_window = int(os.getenv("LLM_CONTEXT_WINDOW", "131072"))
         self.llm_max_output_tokens = int(os.getenv("LLM_MAX_OUTPUT_TOKENS", "4096"))
+        self.chat_history_token_budget = int(
+            os.getenv("CHAT_HISTORY_TOKEN_BUDGET", str(DEFAULT_CHAT_HISTORY_TOKEN_BUDGET))
+        )
+        if not 0 <= self.chat_history_token_budget <= self.llm_context_window:
+            raise ValueError(
+                "CHAT_HISTORY_TOKEN_BUDGET must be between 0 and LLM_CONTEXT_WINDOW"
+            )
         self.paper_processing_enabled = os.getenv(
             "PAPER_PROCESSING_ENABLED", "true"
         ).lower() in {"1", "true", "yes"}

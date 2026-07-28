@@ -1,5 +1,5 @@
 import type {
-  ChatMessageRepository, ChatRouteMode, ChatRouteResponse, ChatThread, FolderRecommendation,
+  ChatMessageRepository, ChatThread, FolderRecommendation,
   GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperChunk, PaperProcessingEnqueueResult,
   PaperDocument, PaperSummary, QaResponse, ResearchArtifact,
   ResearchCitation, ResearchProject, ResearchProjectBacklink,
@@ -312,24 +312,6 @@ export async function updateChatThreadHead(threadId: string, headId?: string): P
     method: "PATCH",
     body: JSON.stringify({ head_id: headId ?? null }),
   });
-}
-
-export async function routeChatMessage(payload: {
-  thread_id: string
-  mode: ChatRouteMode
-  user_message: {
-    id: string
-    parent_id?: string | null
-    source_message_id?: string | null
-    content: string
-  }
-  assistant_message_id: string
-  message_token_limit?: number
-}): Promise<ChatRouteResponse> {
-  return request<ChatRouteResponse>("/api/chat/route", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  })
 }
 
 export async function ingestArxiv(payload: { categories: string[]; keywords: string[]; max_results: number }) {

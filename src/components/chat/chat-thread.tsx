@@ -22,22 +22,19 @@ import {
   Copy,
   Edit3,
   GitFork,
-  FlaskConical,
-  MessageSquare,
   RefreshCw,
   Send,
-  Sparkles,
   Square,
   Wrench,
   X,
 } from "lucide-react"
 import { createContext, type FormEvent, useContext, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { API_BASE, fetchChatMessages, routeChatMessage, updateChatThreadHead } from "@/api"
+import { API_BASE, fetchChatMessages, updateChatThreadHead } from "@/api"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { queryKeys, useUpdateChatThreadWorkspaceMutation, useWorkspacesQuery } from "@/lib/query-hooks"
-import type { ChatContentPart, ChatRouteMode, ChatThread, ChatToolCallPart } from "@/types"
+import type { ChatContentPart, ChatThread, ChatToolCallPart } from "@/types"
 
 type ChatThreadProps = {
   thread: ChatThread
@@ -45,8 +42,6 @@ type ChatThreadProps = {
   emptyDescription: string
   placeholder: string
   hero?: boolean
-  initialMode?: ChatRouteMode
-  routingEnabled?: boolean
   workspaceSelectionEnabled?: boolean
 }
 
@@ -80,11 +75,10 @@ async function responseError(response: Response): Promise<string> {
   }
 }
 
-async function* streamNormalChat(
+async function* streamChat(
   threadId: string,
   persistedIds: Set<string>,
   options: Parameters<ChatModelAdapter["run"]>[0],
-  agentMode: "normal" | "deep_research" = "normal",
 ): AsyncGenerator<{ content: ChatContentPart[] }> {
   const messages = options.messages
   const current = messages[messages.length - 1]
@@ -110,8 +104,6 @@ async function* streamNormalChat(
           },
       parent_message_id: regenerate ? current.id : undefined,
       assistant_message_id: assistantMessageId,
-      message_token_limit: 12000,
-      agent_mode: agentMode,
     }),
   })
   if (!response.ok) throw new Error(await responseError(response))
@@ -158,36 +150,6 @@ async function* streamNormalChat(
     }
     if (done) break
   }
-}
-
-async function* routeAndStreamChat(
-  threadId: string,
-  mode: ChatRouteMode,
-  persistedIds: Set<string>,
-  options: Parameters<ChatModelAdapter["run"]>[0],
-): AsyncGenerator<{ content: ChatContentPart[] }> {
-  const messages = options.messages
-  const current = messages[messages.length - 1]
-  if (!current || current.role !== "user") throw new Error("缺少用户问题")
-  const regenerate = persistedIds.has(current.id)
-  if (regenerate) {
-    yield* streamNormalChat(threadId, persistedIds, options, mode === "deep_research" ? "deep_research" : "normal")
-    return
-  }
-  const previous = messages[messages.length - 2]
-  const assistantMessageId = options.unstable_assistantMessageId ?? `msg_${crypto.randomUUID()}`
-  const routed = await routeChatMessage({
-    thread_id: threadId,
-    mode,
-    user_message: { id: current.id, parent_id: previous?.id ?? null, content: messageText(current) },
-    assistant_message_id: assistantMessageId,
-    message_token_limit: 12000,
-  })
-  if (routed.route === "normal_chat") {
-    yield* streamNormalChat(threadId, persistedIds, options, "normal")
-    return
-  }
-  yield* streamNormalChat(threadId, persistedIds, options, routed.agent_mode)
 }
 
 function BranchPicker() {
@@ -379,7 +341,7 @@ function EditComposer() {
   )
 }
 
-function Composer({ placeholder, hero = false, mode, onModeChange, routingEnabled, workspaceSelectionEnabled, workspaceId, onWorkspaceChange }: { placeholder: string; hero?: boolean; mode: ChatRouteMode; onModeChange: (mode: ChatRouteMode) => void; routingEnabled: boolean; workspaceSelectionEnabled: boolean; workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
+function Composer({ placeholder, hero = false, workspaceSelectionEnabled, workspaceId, onWorkspaceChange }: { placeholder: string; hero?: boolean; workspaceSelectionEnabled: boolean; workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
   const scope = useContext(ChatScopeContext)
   const messageCount = useAuiState((state) => state.thread.messages.length)
   const workspacesQuery = useWorkspacesQuery()
@@ -413,18 +375,6 @@ function Composer({ placeholder, hero = false, mode, onModeChange, routingEnable
       />
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          {routingEnabled ? (
-            <Select value={mode} onValueChange={(value) => onModeChange(value as ChatRouteMode)}>
-              <SelectTrigger id="chat-route-mode" aria-label={"\u56de\u7b54\u6a21\u5f0f"} className="min-h-11 rounded-xl bg-background px-2.5">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                <SelectItem value="auto" className="min-h-11"><Sparkles />{"\u81ea\u52a8\u5224\u65ad"}</SelectItem>
-                <SelectItem value="normal" className="min-h-11"><MessageSquare />{"\u666e\u901a\u5bf9\u8bdd"}</SelectItem>
-                <SelectItem value="deep_research" className="min-h-11"><FlaskConical />{"\u6df1\u5ea6\u7814\u7a76"}</SelectItem>
-              </SelectContent>
-            </Select>
-          ) : null}
           {workspaceSelectionEnabled ? (
             <Select value={pendingWorkspaceId || "none"} onValueChange={selectWorkspace} disabled={workspaceLocked || updateWorkspace.isPending}>
               <SelectTrigger aria-label={"\u7ed1\u5b9a Workspace"} className="min-h-11 min-w-0 max-w-52 rounded-xl bg-background px-2.5">
@@ -444,13 +394,7 @@ function Composer({ placeholder, hero = false, mode, onModeChange, routingEnable
   )
 }
 
-const modeHint: Record<ChatRouteMode, string> = {
-  auto: "自动判断是否需要论文研究工具；所有回答仍在当前对话中完成。",
-  normal: "普通对话使用当前消息上下文，不创建固定工作流。",
-  deep_research: "深度研究使用通用 Agent Loop，并按需搜索、读取论文或加载 Skill。",
-}
-
-function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, mode, onModeChange, routingEnabled = false, workspaceSelectionEnabled = false, workspaceId, onWorkspaceChange }: Omit<ChatThreadProps, "thread" | "initialMode"> & { mode: ChatRouteMode; onModeChange: (mode: ChatRouteMode) => void; workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
+function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspaceSelectionEnabled = false, workspaceId, onWorkspaceChange }: Omit<ChatThreadProps, "thread"> & { workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
   const messageCount = useAuiState((state) => state.thread.messages.length)
 
   if (hero && messageCount === 0) {
@@ -461,8 +405,8 @@ function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, mode, on
             <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">{emptyTitle}</h1>
             <p className="text-sm leading-6 text-muted-foreground md:text-base">{emptyDescription}</p>
           </div>
-          <Composer placeholder={placeholder} hero mode={mode} onModeChange={onModeChange} routingEnabled={routingEnabled} workspaceSelectionEnabled={workspaceSelectionEnabled} workspaceId={workspaceId} onWorkspaceChange={onWorkspaceChange} />
-          <p className="text-center text-xs text-muted-foreground" aria-live="polite">{routingEnabled ? modeHint[mode] : "当前对话使用原有上下文契约。"}</p>
+          <Composer placeholder={placeholder} hero workspaceSelectionEnabled={workspaceSelectionEnabled} workspaceId={workspaceId} onWorkspaceChange={onWorkspaceChange} />
+          <p className="text-center text-xs text-muted-foreground" aria-live="polite">当前对话会按需使用可用工具，并始终在当前消息树中完成回答。</p>
         </div>
       </ThreadPrimitive.Root>
     )
@@ -480,15 +424,14 @@ function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, mode, on
         <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage, UserEditComposer: EditComposer }} />
       </ThreadPrimitive.Viewport>
       <div className="border-t bg-card/80 p-3 backdrop-blur">
-        <Composer placeholder={placeholder} mode={mode} onModeChange={onModeChange} routingEnabled={routingEnabled} workspaceSelectionEnabled={workspaceSelectionEnabled} workspaceId={workspaceId} onWorkspaceChange={onWorkspaceChange} />
+        <Composer placeholder={placeholder} workspaceSelectionEnabled={workspaceSelectionEnabled} workspaceId={workspaceId} onWorkspaceChange={onWorkspaceChange} />
       </div>
     </ThreadPrimitive.Root>
   )
 }
 
-export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, hero = false, initialMode = "auto", routingEnabled = false, workspaceSelectionEnabled = false }: ChatThreadProps) {
+export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, hero = false, workspaceSelectionEnabled = false }: ChatThreadProps) {
   const persistedIdsRef = useRef(new Set<string>())
-  const [mode, setMode] = useState<ChatRouteMode>(initialMode)
   const [workspaceId, setWorkspaceId] = useState(thread.workspace_id)
   const queryClient = useQueryClient()
   const history = useMemo<ThreadHistoryAdapter>(() => ({
@@ -519,14 +462,10 @@ export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, 
 
   const adapter = useMemo<ChatModelAdapter>(() => ({
     async *run(options) {
-      if (routingEnabled) {
-        yield* routeAndStreamChat(thread.id, mode, persistedIdsRef.current, options)
-      } else {
-        yield* streamNormalChat(thread.id, persistedIdsRef.current, options, "normal")
-      }
+      yield* streamChat(thread.id, persistedIdsRef.current, options)
       void queryClient.invalidateQueries({ queryKey: queryKeys.chatThreads })
     },
-  }), [mode, queryClient, routingEnabled, thread.id])
+  }), [queryClient, thread.id])
   const runtime = useLocalRuntime(adapter, { adapters: { history } })
 
   return (
@@ -537,9 +476,6 @@ export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, 
           emptyDescription={emptyDescription}
           placeholder={placeholder}
           hero={hero}
-          mode={mode}
-          onModeChange={setMode}
-          routingEnabled={routingEnabled}
           workspaceSelectionEnabled={workspaceSelectionEnabled}
           workspaceId={workspaceId}
           onWorkspaceChange={setWorkspaceId}
