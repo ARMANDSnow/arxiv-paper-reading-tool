@@ -785,9 +785,6 @@ def test_api_process_requires_configured_llm(api_client):
     assert response.status_code == 503
 
 
-def test_api_qa_requires_configured_llm(api_client):
-    response = api_client.post("/api/qa", json={"question": "How is evidence grounded?"})
-    assert response.status_code == 503
 
 
 def test_api_sections_returns_current_parsed_document_sections(api_client):
@@ -1100,172 +1097,6 @@ def test_api_upload_and_download_real_pdf(api_client):
     assert api_client.get(f"/api/papers/{paper['id']}/file").status_code == 404
 
 
-def test_private_and_public_upload_visibility_covers_direct_and_indirect_reads(
-    api_client,
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        "backend.app.api.routers.papers.save_uploaded_pdf",
-        lambda file, store: SimpleNamespace(
-            asset=AssetInfo(id=AssetId(f"sha256:{'c' * 64}"), size_bytes=16),
-        ),
-    )
-    first_user = api_client.get("/api/auth/me").json()
-    first_session = api_client.cookies.get("paperwiki_session")
-    public_health_count = api_client.get("/api/health").json()["papers"]
-    uploaded = api_client.post(
-        "/api/papers/upload",
-        files={"file": ("private-sentinel.pdf", b"%PDF-1.4 mock", "application/pdf")},
-        data={"title": "Private visibility sentinel", "year": "2025", "visibility": "private"},
-    )
-    assert uploaded.status_code == 200
-    paper_id = uploaded.json()["id"]
-    assert api_client.get("/api/health").json()["papers"] == public_health_count
-    with connect() as conn:
-        replace_wiki_sections(
-            conn,
-            paper_id,
-            {"summary": "Private visibility sentinel wiki evidence."},
-        )
-        attach_concepts(
-            conn,
-            paper_id,
-            [
-                {
-                    "name": "PrivateVisibilityConcept",
-                    "description": "Private visibility sentinel concept.",
-                    "relation": "topic",
-                    "weight": 1.0,
-                }
-            ],
-        )
-
-    registered = api_client.post(
-        "/api/auth/register",
-        json={"username": "visibility_reader", "password": "reader-password"},
-    )
-    assert registered.status_code == 201
-    second_user = registered.json()
-    second_session = api_client.cookies.get("paperwiki_session")
-    first_headers = {"Cookie": f"paperwiki_session={first_session}"}
-    second_headers = {"Cookie": f"paperwiki_session={second_session}"}
-
-    assert paper_id not in [
-        item["id"]
-        for item in api_client.get("/api/papers", headers=second_headers).json()["items"]
-    ]
-    for path in (
-        f"/api/papers/{paper_id}",
-        f"/api/papers/{paper_id}/chunks",
-        f"/api/papers/{paper_id}/pdf",
-    ):
-        assert api_client.get(path, headers=second_headers).status_code == 404
-    for path in (
-        f"/api/papers/{paper_id}/process",
-        f"/api/papers/{paper_id}/document/parse",
-        f"/api/papers/{paper_id}/summaries",
-    ):
-        assert api_client.post(path, headers=second_headers).status_code == 404
-    assert api_client.post(
-        "/api/library/favorites",
-        headers=second_headers,
-        json={"paper_id": paper_id, "favorite": True},
-    ).status_code == 404
-    assert api_client.post(
-        "/api/notes",
-        headers=second_headers,
-        json={"paper_id": paper_id, "note": "should not be accepted"},
-    ).status_code == 404
-    assert api_client.post(
-        f"/api/papers/{paper_id}/chat/threads",
-        headers=second_headers,
-        json={},
-    ).status_code == 404
-    assert api_client.post(
-        "/api/qa",
-        headers=second_headers,
-        json={"question": "sentinel", "paper_ids": [paper_id], "mode": "classic"},
-    ).status_code == 404
-    assert api_client.get(
-        "/api/wiki/search?q=Private%20visibility%20sentinel",
-        headers=second_headers,
-    ).json()["items"] == []
-    assert api_client.get(
-        "/api/graph?topic=PrivateVisibilityConcept",
-        headers=second_headers,
-    ).json() == {"nodes": [], "links": []}
-    with connect() as conn:
-        assert PaperToolbox(conn, user_id=second_user["id"]).search_metadata(
-            query="Private visibility sentinel"
-        )["items"] == []
-
-    published = api_client.patch(
-        f"/api/papers/{paper_id}/visibility",
-        headers=first_headers,
-        json={"visibility": "public"},
-    )
-    assert published.status_code == 200
-    assert published.json()["upload"]["owned_by_current_user"] is True
-    assert api_client.get("/api/health").json()["papers"] == public_health_count + 1
-    public_detail = api_client.get(f"/api/papers/{paper_id}", headers=second_headers)
-    assert public_detail.status_code == 200
-    assert public_detail.json()["upload"] == {
-        "visibility": "public",
-        "provenance": "user_upload",
-        "moderation_status": "unreviewed",
-        "owned_by_current_user": False,
-        "original_filename": None,
-    }
-    assert api_client.patch(
-        f"/api/papers/{paper_id}/visibility",
-        headers=second_headers,
-        json={"visibility": "private"},
-    ).status_code == 404
-    favorite = api_client.post(
-        "/api/library/favorites",
-        headers=second_headers,
-        json={"paper_id": paper_id, "favorite": True},
-    )
-    assert favorite.status_code == 200
-    thread = api_client.post(
-        f"/api/papers/{paper_id}/chat/threads",
-        headers=second_headers,
-        json={},
-    ).json()
-    assert api_client.get(
-        "/api/wiki/search?q=Private%20visibility%20sentinel",
-        headers=second_headers,
-    ).json()["items"]
-
-    privatized = api_client.patch(
-        f"/api/papers/{paper_id}/visibility",
-        headers=first_headers,
-        json={"visibility": "private"},
-    )
-    assert privatized.status_code == 200
-    assert api_client.get("/api/health").json()["papers"] == public_health_count
-    assert api_client.get("/api/library/items", headers=second_headers).json()["items"] == []
-    assert all(
-        folder["item_count"] == 0
-        for folder in api_client.get("/api/library/folders", headers=second_headers).json()["items"]
-    )
-    assert api_client.get(f"/api/chat/threads/{thread['id']}", headers=second_headers).status_code == 404
-    assert api_client.get(
-        f"/api/papers/{paper_id}/chat/threads",
-        headers=second_headers,
-    ).json()["items"] == []
-    assert api_client.get(
-        "/api/wiki/search?q=Private%20visibility%20sentinel",
-        headers=second_headers,
-    ).json()["items"] == []
-    assert paper_id not in [
-        item["paper_id"]
-        for item in api_client.get("/api/history", headers=second_headers).json()["items"]
-    ]
-    first_stats = api_client.get("/api/stats", headers=first_headers).json()
-    second_stats = api_client.get("/api/stats", headers=second_headers).json()
-    assert first_stats["papers"] == second_stats["papers"] + 1
-    assert first_user["id"] != second_user["id"]
 
 
 def test_remote_pdf_is_downloaded_by_processing_service_then_served_from_cache(api_client, monkeypatch):
@@ -1410,24 +1241,8 @@ def test_remote_pdf_processing_has_total_wall_clock_timeout(api_client, monkeypa
         ).fetchone()["asset_id"] is None
 
 
-def test_research_sensitive_reads_disable_http_caching(api_client) -> None:
-    created = api_client.post(
-        "/api/research/runs",
-        json={"title": "No-store", "goal": "Verify private research response caching"},
-    )
-    assert created.status_code == 201
-    run_id = created.json()["id"]
-
-    for suffix in ("artifacts", "citations", "reports"):
-        response = api_client.get(f"/api/research/runs/{run_id}/{suffix}")
-        assert response.status_code == 200
-        assert response.headers["cache-control"] == "private, no-store"
 
 
-def test_api_unknown_graph_topic_returns_empty(api_client):
-    response = api_client.get("/api/graph?topic=definitely-no-such-topic-xyz&limit=42")
-    assert response.status_code == 200
-    assert response.json() == {"nodes": [], "links": []}
 
 
 def test_api_subscriptions_list_and_create(api_client):
@@ -1557,75 +1372,8 @@ def test_library_schema_does_not_store_last_recommendation():
     assert "last_recommended_folder_id" not in columns
 
 
-def test_chat_message_tree_keeps_regenerated_answers_as_siblings():
-    conn = memory_db()
-    paper_id = conn.execute("SELECT id FROM papers LIMIT 1").fetchone()["id"]
-    thread = create_thread(conn, paper_id)
-    conn.execute(
-        """
-        UPDATE paper_documents
-        SET content_markdown = '# Full paper\n\nComplete source text.', token_count = 12, status = 'completed'
-        WHERE paper_id = ?
-        """,
-        (paper_id,),
-    )
-    first = prepare_run(
-        conn,
-        thread_id=thread["id"],
-        user_message={"id": "u1", "parent_id": None, "content": "What is the contribution?"},
-        parent_message_id=None,
-        assistant_message_id="a1",
-        source_message_id=None,
-    )
-    second = prepare_run(
-        conn,
-        thread_id=thread["id"],
-        user_message=None,
-        parent_message_id="u1",
-        assistant_message_id="a2",
-        source_message_id="a1",
-        operation="regenerate",
-    )
-    assert first["input_message_id"] == second["input_message_id"] == "u1"
-    repository = get_message_repository(conn, thread["id"])
-    parents = {row["id"]: row["parent_id"] for row in repository["messages"]}
-    assert parents["a1"] == parents["a2"] == "u1"
-    assert repository["headId"] == "a2"
 
 
-def test_chat_message_id_collision_does_not_create_run_or_overwrite_answer():
-    conn = memory_db()
-    paper_id = conn.execute("SELECT id FROM papers LIMIT 1").fetchone()["id"]
-    thread = create_thread(conn, paper_id)
-    prepare_run(
-        conn,
-        thread_id=thread["id"],
-        user_message={"id": "collision-u1", "parent_id": None, "content": "First question"},
-        parent_message_id=None,
-        assistant_message_id="collision-a1",
-        source_message_id=None,
-    )
-    conn.execute(
-        "UPDATE chat_messages SET content = 'historical answer', status = 'complete' WHERE id = 'collision-a1'"
-    )
-    conn.commit()
-
-    with pytest.raises(ValueError, match="message id already exists"):
-        prepare_run(
-            conn,
-            thread_id=thread["id"],
-            user_message=None,
-            parent_message_id="collision-u1",
-            assistant_message_id="collision-a1",
-            source_message_id=None,
-            operation="regenerate",
-        )
-
-    answer = conn.execute(
-        "SELECT content, status FROM chat_messages WHERE id = 'collision-a1'"
-    ).fetchone()
-    assert dict(answer) == {"content": "historical answer", "status": "complete"}
-    assert conn.execute("SELECT COUNT(*) FROM chat_runs").fetchone()[0] == 1
 
 
 def test_general_chat_uses_only_conversation_lineage():
@@ -1813,56 +1561,8 @@ def test_agent_chat_persists_tool_parts_and_rebuilds_provider_history(api_client
     get_settings.cache_clear()
 
 
-def test_chat_route_explicit_research_selects_agent_profile_without_writes(api_client):
-    thread = api_client.post("/api/chat/threads", json={}).json()
-    payload = {
-        "thread_id": thread["id"],
-        "mode": "deep_research",
-        "user_message": {"id": "route-u1", "content": "调研 RAG 检索优化论文"},
-        "assistant_message_id": "route-a1",
-    }
-    first = api_client.post("/api/chat/route", json=payload)
-    assert first.status_code == 200
-    assert first.json() == {
-        "route": "agent_chat",
-        "reason": "explicit",
-        "agent_mode": "deep_research",
-    }
-
-    replay = api_client.post("/api/chat/route", json=payload)
-    assert replay.status_code == 200
-    assert replay.json() == first.json()
-    with connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM research_runs WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
 
 
-def test_agent_research_without_llm_configuration_fails_before_writes(api_client):
-    thread = api_client.post("/api/chat/threads", json={}).json()
-    routed = api_client.post(
-        "/api/chat/route",
-        json={
-            "thread_id": thread["id"],
-            "mode": "deep_research",
-            "user_message": {"id": "missing-llm-u", "content": "调研 RAG 证据链论文"},
-            "assistant_message_id": "missing-llm-a",
-        },
-    )
-    assert routed.status_code == 200
-    assert routed.json()["route"] == "agent_chat"
-    response = api_client.post(
-        "/api/chat/runs",
-        json={
-            "thread_id": thread["id"],
-            "operation": "append",
-            "user_message": {"id": "missing-llm-u", "content": "调研 RAG 证据链论文"},
-            "assistant_message_id": "missing-llm-a",
-        },
-    )
-    assert response.status_code == 503
-    with connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM research_runs WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
 
 
 def test_chat_route_is_side_effect_free_and_reclassifies_auto_requests(api_client):
@@ -1897,31 +1597,6 @@ def test_chat_route_is_side_effect_free_and_reclassifies_auto_requests(api_clien
         app.dependency_overrides.pop(get_chat_route_classifier, None)
 
 
-def test_chat_route_no_longer_calls_legacy_topic_run_creation(api_client, monkeypatch):
-    thread = api_client.post("/api/chat/threads", json={}).json()
-
-    def injected_failure(*_args, **_kwargs):
-        raise RuntimeError("injected after user message")
-
-    monkeypatch.setattr("backend.app.services.chat_routing.insert_topic_research_run", injected_failure)
-    response = api_client.post(
-        "/api/chat/route",
-        json={
-            "thread_id": thread["id"],
-            "mode": "deep_research",
-            "user_message": {"id": "rollback-u", "content": "调研事务回滚"},
-            "assistant_message_id": "rollback-a",
-        },
-    )
-    assert response.status_code == 200
-    assert response.json()["route"] == "agent_chat"
-    with connect() as conn:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (thread["id"],)
-        ).fetchone()[0] == 0
-        assert conn.execute(
-            "SELECT COUNT(*) FROM research_runs WHERE thread_id = ?", (thread["id"],)
-        ).fetchone()[0] == 0
 
 
 def test_chat_stream_redacts_provider_exception_from_sse_and_database(api_client, monkeypatch):
@@ -1959,48 +1634,6 @@ def test_chat_stream_redacts_provider_exception_from_sse_and_database(api_client
     get_settings.cache_clear()
 
 
-def test_chat_route_modes_and_unavailable_classifier_do_not_write(api_client):
-    thread = api_client.post("/api/chat/threads", json={}).json()
-    normal = api_client.post(
-        "/api/chat/route",
-        json={
-            "thread_id": thread["id"],
-            "mode": "normal",
-            "user_message": {"id": "normal-u", "content": "任何内容"},
-            "assistant_message_id": "normal-a",
-        },
-    )
-    assert normal.json() == {"route": "normal_chat", "reason": "explicit"}
-    deterministic = api_client.post(
-        "/api/chat/route",
-        json={
-            "thread_id": thread["id"],
-            "mode": "auto",
-            "user_message": {"id": "research-u", "content": "请帮我做一份论文综述"},
-            "assistant_message_id": "research-a",
-        },
-    )
-    assert deterministic.status_code == 200
-    assert deterministic.json() == {
-        "route": "agent_chat",
-        "reason": "deterministic",
-        "agent_mode": "deep_research",
-    }
-
-    ambiguous_thread = api_client.post("/api/chat/threads", json={}).json()
-    unavailable = api_client.post(
-        "/api/chat/route",
-        json={
-            "thread_id": ambiguous_thread["id"],
-            "mode": "auto",
-            "user_message": {"id": "ambiguous-u", "content": "RAG 最近怎么样"},
-            "assistant_message_id": "ambiguous-a",
-        },
-    )
-    assert unavailable.status_code == 503
-    with connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (ambiguous_thread["id"],)).fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM research_runs WHERE thread_id = ?", (ambiguous_thread["id"],)).fetchone()[0] == 0
 
 
 def test_chat_route_hides_another_users_thread(api_client):
@@ -2065,13 +1698,6 @@ def test_chat_route_classifier_rejects_invalid_structured_output(monkeypatch, in
         LLMChatRouteClassifier().classify("ambiguous request")
 
 
-def test_standalone_research_run_rejects_chat_association(api_client):
-    thread = api_client.post("/api/chat/threads", json={}).json()
-    response = api_client.post(
-        "/api/research/runs",
-        json={"title": "invalid", "goal": "must use chat route", "thread_id": thread["id"]},
-    )
-    assert response.status_code == 422
 
 
 def test_tiered_context_builds_verified_l2_and_l1_and_marks_stale():

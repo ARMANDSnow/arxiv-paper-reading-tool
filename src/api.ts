@@ -272,10 +272,6 @@ export async function createWorkspace(payload: { title: string; description?: st
   return request<Workspace>("/api/workspaces", { method: "POST", body: JSON.stringify(payload) })
 }
 
-export async function fetchWorkspace(workspaceId: string): Promise<Workspace> {
-  return request<Workspace>(`/api/workspaces/${workspaceId}`)
-}
-
 export async function fetchWorkspaceContextIndex(workspaceId: string): Promise<WorkspaceContextIndex> {
   return request<WorkspaceContextIndex>(`/api/workspaces/${workspaceId}/context-index`)
 }
@@ -358,16 +354,6 @@ export async function uploadPaper(
   if (details.year) body.set("year", String(details.year))
   body.set("visibility", details.visibility ?? "private")
   return request<Paper>("/api/papers/upload", { method: "POST", body })
-}
-
-export async function updateUploadVisibility(
-  paperId: number,
-  visibility: "private" | "public",
-): Promise<Paper> {
-  return request<Paper>(`/api/papers/${paperId}/visibility`, {
-    method: "PATCH",
-    body: JSON.stringify({ visibility }),
-  })
 }
 
 export async function searchWiki(q: string): Promise<WikiSearchResult[]> {
