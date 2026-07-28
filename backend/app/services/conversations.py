@@ -132,9 +132,21 @@ def create_thread(
     ):
         raise ValueError("paper_not_in_context_scope")
     thread_id = f"thread_{uuid4().hex}"
+    history_token_budget = get_settings().chat_history_token_budget
     conn.execute(
-        "INSERT INTO chat_threads (id, user_id, paper_id, workspace_id, title) VALUES (?, ?, ?, ?, ?)",
-        (thread_id, user_id, paper_id, workspace_id, title.strip() or DEFAULT_THREAD_TITLE),
+        """
+        INSERT INTO chat_threads
+            (id, user_id, paper_id, workspace_id, title, message_token_limit)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            thread_id,
+            user_id,
+            paper_id,
+            workspace_id,
+            title.strip() or DEFAULT_THREAD_TITLE,
+            history_token_budget,
+        ),
     )
     conn.commit()
     return get_thread(conn, thread_id, user_id) or {}
@@ -301,14 +313,17 @@ def prepare_run(
     parent_message_id: str | None,
     assistant_message_id: str,
     source_message_id: str | None,
-    message_token_limit: int,
     operation: str = "append",
-    agent_mode: Literal["normal", "deep_research"] = "normal",
     user_id: int = 1,
 ) -> dict[str, Any]:
+    settings = get_settings()
+    history_token_budget = settings.chat_history_token_budget
     thread = get_thread(conn, thread_id, user_id)
     if thread is None:
         raise ValueError("thread not found")
+    agent_mode: Literal["normal", "deep_research"] = (
+        "normal" if thread["paper_id"] is not None else "deep_research"
+    )
     if operation not in {"append", "edit", "regenerate"}:
         raise ValueError("unsupported chat operation")
     if operation == "regenerate" and user_message is not None:
@@ -373,7 +388,6 @@ def prepare_run(
             ),
         )
         run_id = f"run_{uuid4().hex}"
-        settings = get_settings()
         conn.execute(
             """
             INSERT INTO chat_runs (id, thread_id, input_message_id, output_message_id, model, usage_json)
@@ -399,7 +413,13 @@ def prepare_run(
                 title = CASE WHEN ? <> '' THEN ? ELSE title END,
                 updated_at = CURRENT_TIMESTAMP WHERE id = ?
             """,
-            (assistant_message_id, message_token_limit, generated_title, generated_title, thread_id),
+            (
+                assistant_message_id,
+                history_token_budget,
+                generated_title,
+                generated_title,
+                thread_id,
+            ),
         )
     except sqlite3.IntegrityError as exc:
         conn.execute(f"ROLLBACK TO {savepoint}")
@@ -419,7 +439,7 @@ def prepare_run(
         "user_id": user_id,
         "input_message_id": input_message_id,
         "assistant_message_id": assistant_message_id,
-        "message_token_limit": message_token_limit,
+        "message_token_limit": history_token_budget,
         "operation": operation,
         "agent_mode": agent_mode,
     }

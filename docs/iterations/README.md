@@ -7,6 +7,9 @@ Agent 续写入口：
 
 | Iteration | Title | Status | Notes |
 | --- | --- | --- | --- |
+| [iter22](iteration_iter22_remove-legacy-pipeline-tests.md) | 删除旧流水线测试 | Complete | 删除固定 Topic Pipeline、Project Analysis 与 deterministic Harness 测试；保留当前功能测试，139 项可正常收集。 |
+| [iter21](iteration_iter21_unified-chat-entry.md) | 统一 Chat 入口 | Complete | 删除前端普通/深入/自动三档选择与自动路由请求；通用 Chat 统一按需使用 Agent 工具，Paper Chat profile 由后端按 thread 类型决定。 |
+| [iter20](iteration_iter20_chat-history-budget.md) | Chat 历史预算后端统一配置 | Complete | `CHAT_HISTORY_TOKEN_BUDGET` 成为唯一运行时入口；前端与 Chat 请求契约不再发送预算，数据库列只保留服务端快照语义。 |
 | [iter20](iteration_iter20_context-engineering-design.md) | Task 3 Context Engineering 方案设计 | Design Complete | 彻底废止 RAG/Chunk，基于 PaperSection 设计 L1/L2/L3 Workspace 上下文、Section Evidence、可追溯会话压缩、事实核验与分阶段实施方案；尚未进入代码实现。 |
 | [iter19](iteration_iter19_generic_agent_runtime.md) | 通用 Agent Runtime 与统一 Chat | Complete | 复用 assistant-ui Chatbox，建立无业务语义 Loop、五个最小工具与 Skill Loader，Deep Research 不再创建固定 17 步 topic Run；98 项定向测试、strict mypy 与 build 通过。 |
 | [iter18](iteration_iter18_workspace-chat-context.md) | Workspace Chat Context | Complete | Owner-only Workspace context, composer-level pre-message binding, and persisted Chat context. |

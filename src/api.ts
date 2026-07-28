@@ -1,9 +1,8 @@
 import type {
-  ChatMessageRepository, ChatRouteMode, ChatRouteResponse, ChatThread, FolderRecommendation,
+  ChatMessageRepository, ChatThread, FolderRecommendation,
   GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperContextIndex, PaperProcessingEnqueueResult, PaperSection,
-  PaperDocument, PaperSummary, ProjectEntityEvidence, QaResponse, ResearchArtifact,
-  ResearchCitation, ResearchProject, ResearchProjectAnalysis, ResearchProjectArtifact,
-  ResearchProjectArtifactType, ResearchProjectBacklink, ResearchProjectCoverage,
+  PaperDocument, PaperSummary, QaResponse, ResearchArtifact,
+  ResearchCitation, ResearchProject, ResearchProjectBacklink,
   ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem, ResearchRun,
   ResearchRunPaper, Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceContextIndex,
 } from "./types";
@@ -149,70 +148,6 @@ export async function reorderResearchProjectItems(projectId: string, itemIds: st
     method: "POST", body: JSON.stringify({ item_ids: itemIds }),
   })
   return data.items
-}
-
-export async function fetchResearchProjectCoverage(projectId: string): Promise<ResearchProjectCoverage> {
-  return request<ResearchProjectCoverage>(`/api/research/projects/${projectId}/coverage`)
-}
-
-export async function fetchResearchProjectAnalysis(projectId: string): Promise<ResearchProjectAnalysis> {
-  return request<ResearchProjectAnalysis>(`/api/research/projects/${projectId}/analysis`)
-}
-
-export async function startResearchProjectAnalysis(projectId: string): Promise<ResearchProjectAnalysis> {
-  return request<ResearchProjectAnalysis>(`/api/research/projects/${projectId}/analysis`, { method: "POST" })
-}
-
-export async function controlResearchProjectAnalysis(projectId: string, action: "pause" | "resume" | "cancel" | "retry"): Promise<ResearchProjectAnalysis> {
-  return request<ResearchProjectAnalysis>(`/api/research/projects/${projectId}/analysis/${action}`, { method: "POST" })
-}
-
-const projectArtifactView: Partial<Record<ResearchProjectArtifactType, string>> = {
-  topic_clusters: "topic-clusters",
-  research_timeline: "timeline",
-  research_graph: "graph",
-}
-
-export async function fetchResearchProjectArtifact<T extends object>(
-  projectId: string,
-  artifactType: ResearchProjectArtifactType,
-  version?: number,
-): Promise<ResearchProjectArtifact<T>> {
-  const view = projectArtifactView[artifactType]
-  if (!view) throw new Error("project artifact view is not exposed")
-  const suffix = version == null ? "" : `?version=${version}`
-  return request<ResearchProjectArtifact<T>>(`/api/research/projects/${projectId}/artifacts/${view}${suffix}`)
-}
-
-export async function fetchResearchProjectArtifactVersions(projectId: string, artifactType: ResearchProjectArtifactType): Promise<ResearchProjectArtifact[]> {
-  const view = projectArtifactView[artifactType]
-  if (!view) return []
-  const data = await request<{ items: ResearchProjectArtifact[] }>(`/api/research/projects/${projectId}/artifacts/${view}/versions`)
-  return data.items
-}
-
-export async function fetchProjectEntityEvidence(
-  projectId: string,
-  artifactVersion: number,
-  entityKind: ProjectEntityEvidence["entity_kind"],
-  entityId: string,
-): Promise<ProjectEntityEvidence> {
-  const raw = await request<{ entity_id: string; entity_kind: "node" | "edge"; dependency_status: string; citations: Array<Record<string, unknown>> }>(`/api/research/projects/${projectId}/entities/${entityKind}/${encodeURIComponent(entityId)}/evidence?artifact_version=${artifactVersion}`)
-  return {
-    entity_id: raw.entity_id,
-    entity_kind: entityKind,
-    dependency_status: raw.dependency_status === "current" ? "current" : raw.dependency_status === "stale" ? "stale" : "inaccessible",
-    citations: raw.citations.map((item, index) => ({
-      citation_id: String(item.citation_id ?? `${entityId}-${index}`), citation_label: `引用 ${index + 1}`,
-      status: String(item.status ?? "invalid") as ResearchCitation["status"],
-      paper_id: typeof item.paper_id === "number" ? item.paper_id : null,
-      paper_title: typeof item.paper_title === "string" ? item.paper_title : null,
-      section_id: typeof item.section_id === "string" ? item.section_id : null,
-      excerpt: typeof item.excerpt === "string" ? item.excerpt : null,
-      quote_start: typeof item.quote_start === "number" ? item.quote_start : null,
-      quote_end: typeof item.quote_end === "number" ? item.quote_end : null,
-    })),
-  }
 }
 
 export async function fetchResearchProjectBacklinks(item: ResearchProjectItemInput): Promise<ResearchProjectBacklink[]> {
@@ -393,24 +328,6 @@ export async function updateChatThreadHead(threadId: string, headId?: string): P
     method: "PATCH",
     body: JSON.stringify({ head_id: headId ?? null }),
   });
-}
-
-export async function routeChatMessage(payload: {
-  thread_id: string
-  mode: ChatRouteMode
-  user_message: {
-    id: string
-    parent_id?: string | null
-    source_message_id?: string | null
-    content: string
-  }
-  assistant_message_id: string
-  message_token_limit?: number
-}): Promise<ChatRouteResponse> {
-  return request<ChatRouteResponse>("/api/chat/route", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  })
 }
 
 export async function ingestArxiv(payload: { categories: string[]; keywords: string[]; max_results: number }) {

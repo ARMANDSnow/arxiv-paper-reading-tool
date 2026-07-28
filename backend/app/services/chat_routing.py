@@ -7,6 +7,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 
+from ..config import get_settings
 from ..repositories.research import (
     ResearchNotFoundError,
     get_run_snapshot,
@@ -213,8 +214,8 @@ def create_chat_research_run(
     thread_id: str,
     user_message: dict[str, object],
     assistant_message_id: str,
-    message_token_limit: int,
 ) -> dict[str, object]:
+    history_token_budget = get_settings().chat_history_token_budget
     content = str(user_message.get("content", "")).strip()
     if not content:
         raise ValueError("message is empty")
@@ -297,7 +298,7 @@ def create_chat_research_run(
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ? AND user_id = ?
             """,
-            (assistant_message_id, message_token_limit, title, thread_id, user_id),
+            (assistant_message_id, history_token_budget, title, thread_id, user_id),
         )
         conn.commit()
     except sqlite3.IntegrityError as exc:

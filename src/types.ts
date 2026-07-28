@@ -217,15 +217,6 @@ export type ResearchRunDataPart = {
 };
 export type ChatContentPart = ChatTextPart | ChatToolCallPart | ResearchRunDataPart;
 
-export type ChatRouteMode = "auto" | "normal" | "deep_research";
-export type ChatRouteResponse =
-  | { route: "normal_chat"; reason: "explicit" | "deterministic" | "model" }
-  | {
-      route: "agent_chat";
-      reason: "explicit" | "deterministic" | "model";
-      agent_mode: "deep_research";
-    };
-
 export type ChatMessageRepository = {
   headId?: string;
   messages: ChatMessageRow[];

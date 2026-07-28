@@ -120,4 +120,3 @@ def _normalize_with_positions(value: str) -> tuple[str, list[int]]:
         output.append(char)
         positions.append(index)
     return "".join(output), positions
-

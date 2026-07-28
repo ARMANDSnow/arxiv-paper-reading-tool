@@ -1,9 +1,12 @@
 # Agent Handoff
 
-最后更新：2026-07-28，Iter19 通用 Agent Runtime 与统一 Chat closeout。
+最后更新：2026-07-28，Iter22 删除旧流水线测试 closeout。
 
 ## Current Status
 
+- 2026-07-28 完成 Iter22：删除 `test_research_pipeline.py` 的 18 个固定 Topic Pipeline 用例、`test_core.py` 的 8 个 deterministic Harness step/lease/decision/SSE 用例，并清理 `test_project_schema_repository.py` 中已删除 Project Analysis 的 dependency、coverage、七步 Run 与 fencing 断言。保留当前 Agent Runtime、Chat、Project CRUD/schema/ACL、论文加工和质量评估测试。后端现可无错误收集 139 项测试，Project repository 保留用例 4 passed；按用户要求未执行全量测试。`_dependency_status` collection blocker 与固定 17-step 失败不再存在。详见 `docs/iterations/iteration_iter22_remove-legacy-pipeline-tests.md`。
+- 2026-07-28 完成 Iter21：前端删除“自动判断 / 普通对话 / 深度研究”三档选择、URL mode 参数和 `/api/chat/route` 调用，消息直接进入统一 `/api/chat/runs`。`ChatRunRequest` 不再接受 `agent_mode`，后端按 thread 类型决定 profile：通用 Chat 使用按需研究工具的统一 Agent，Paper Chat 使用论文 profile。旧 route endpoint 暂留兼容。按用户要求只运行定向回归（4 passed），strict mypy、前端 build 和 `git diff --check` 通过，未跑全量测试。详见 `docs/iterations/iteration_iter21_unified-chat-entry.md`。
+- 2026-07-28 完成 Iter20：Chat 历史 token 预算统一由后端 `CHAT_HISTORY_TOKEN_BUDGET` 配置，默认 `12000`，并校验在 `0..LLM_CONTEXT_WINDOW` 范围内。前端、`ChatRunRequest` 和 `ChatRouteRequest` 不再声明或发送 `message_token_limit`；旧客户端发送的同名字段会被忽略，无法覆盖服务端策略。`chat_threads.message_token_limit` 暂时保留为已解析预算快照，新建 thread 和准备 run 时均显式刷新，DDL 兼容默认值引用同一后端常量。最终定向回归 7 passed，strict mypy 与前端 build 通过；其余后端测试 160 passed，1 个已有固定 17-step 断言失败，完整收集另受已有 `_dependency_status` 私有符号导入错误阻断。详见 `docs/iterations/iteration_iter20_chat-history-budget.md`。
 - 2026-07-28 完成 Iter19：新增不含论文业务语义的通用 tool-calling loop；Deep Research 只通过 profile、prompt、五个最小工具和单一按需 Skill 与普通 Chat 区分。`/api/chat/route` 已改为无副作用 profile 选择，不再创建固定 17 步 topic Run。Chat 持久化 assistant tool call/result，历史可重建 provider 上下文，SSE 与 assistant-ui 使用原生 `tool-call` parts。主页活动路径移除 Workflow、Run bar、全局 Task Center 与 Research Run renderer。验证为 98 项定向测试、strict mypy、前端 build；全量 168 passed / 1 个可在干净 HEAD 复现的旧固定步数测试失败。详见 `docs/iterations/iteration_iter19_generic_agent_runtime.md`。
 - 新 Deep Research 的执行真相是 `system prompt + 当前消息分支 + tool schemas + 已加载 Skill + tool observations`。Agent Runtime 不读取 Workspace、论文、Citation、Artifact 或 Report 状态；这些约束位于 `agent_tools.py` 与 prompt/Skill。
 - Deep profile 恰好暴露 `search_paper_from_workspace`、`search_paper_from_arxiv`、`read_abstract`、`read_complete_paper`、`load_skill`。Workspace 搜索严格 owner-scoped；arXiv 候选不会自动进入 Workspace。

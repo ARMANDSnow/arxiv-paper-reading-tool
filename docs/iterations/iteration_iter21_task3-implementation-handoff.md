@@ -1,9 +1,9 @@
 # Task 3 Implementation Handoff: Context Engineering
 
-**Date:** 2026-07-28  
-**Working branch:** `codex/task3-context-engineering`  
-**Base commit:** `3be2944` (`codex/task2-deliverable`)  
-**Design authority:** [`docs/product/task3_design.md`](../product/task3_design.md)  
+**Date:** 2026-07-28
+**Working branch:** `codex/task3-context-engineering`
+**Base commit:** `3be2944` (`codex/task2-deliverable`)
+**Design authority:** [`docs/product/task3_design.md`](../product/task3_design.md)
 **L2 format reference:** `task3/SoarAlto.index.md` in the original task-material location
 
 ## 1. Non-negotiable product constraints

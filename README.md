@@ -46,6 +46,7 @@ LLM_JSON_RESPONSE_FORMAT=true
 LLM_STREAMING=true
 LLM_CONTEXT_WINDOW=131072
 LLM_MAX_OUTPUT_TOKENS=4096
+CHAT_HISTORY_TOKEN_BUDGET=12000
 ARXIV_DEFAULT_CATEGORIES=cs.AI,cs.CL,cs.LG
 SESSION_COOKIE_NAME=paperwiki_session
 SESSION_TTL_SECONDS=604800
@@ -54,7 +55,7 @@ PAPER_PROCESSING_ENABLED=true
 PAPER_PROCESSING_TIMEOUT_SECONDS=600
 ```
 
-API Key 只从 `LLM_API_KEY` 环境变量读取。登录 Session 默认保存在当前后端进程内存中，有效期为 7 天；进程重启会要求重新登录，多 worker/多实例部署前应将 `SessionStore` 替换为 Redis。生产 HTTPS 环境应设置 `SESSION_COOKIE_SECURE=true`。
+API Key 只从 `LLM_API_KEY` 环境变量读取。`CHAT_HISTORY_TOKEN_BUDGET` 是服务端统一的 Chat 历史 token 预算，默认 `12000`；客户端不能覆盖，实际纳入模型的历史仍会按当前 system prompt、用户消息、论文正文和输出预留后的剩余 context 自动缩小。登录 Session 默认保存在当前后端进程内存中，有效期为 7 天；进程重启会要求重新登录，多 worker/多实例部署前应将 `SessionStore` 替换为 Redis。生产 HTTPS 环境应设置 `SESSION_COOKIE_SECURE=true`。
 
 论文来源抓取仍由用户在论文库手动触发；元数据入库或 PDF 上传成功后，系统会自动在后台完成 PDF 下载、Docling 解析、分块与索引。任务持久化在 SQLite 中，支持租约接管、有界重试和单篇失败隔离。`PAPER_PROCESSING_TIMEOUT_SECONDS` 是单篇 Docling 子进程的硬超时；测试或只读维护时可设 `PAPER_PROCESSING_ENABLED=false` 停用内嵌执行器，已排队任务不会丢失。
 

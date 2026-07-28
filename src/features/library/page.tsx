@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react"
-import { Archive, Bot, ChevronRight, FileText, Folder, FolderPlus, GitBranch, Loader2, MoveRight, Sparkles, Trash2 } from "lucide-react"
+import { Bot, ChevronRight, FileText, Folder, FolderPlus, GitBranch, Loader2, MoveRight, Sparkles, Trash2 } from "lucide-react"
 import { Link, useSearchParams } from "react-router"
 import { toast } from "sonner"
 import { AddToProjectDialog } from "@/components/research/add-to-project-dialog"
@@ -16,25 +16,24 @@ import { Textarea } from "@/components/ui/textarea"
 import {
   useCreateLibraryFolderMutation, useCreateResearchProjectMutation, useDeleteLibraryFolderMutation,
   useLibraryFoldersQuery, useLibraryItemsQuery, useMoveLibraryItemMutation,
-  useRecommendLibraryFolderMutation, useResearchProjectsQuery, useResearchReportLibraryQuery,
+  useRecommendLibraryFolderMutation, useResearchProjectsQuery,
 } from "@/lib/query-hooks"
 import { cn } from "@/lib/utils"
 import { formatLocalDateTime } from "@/lib/date-time"
 import type { FolderRecommendation } from "@/types"
 
-type LibraryView = "papers" | "projects" | "reports"
+type LibraryView = "papers" | "projects"
 
 export function LibraryPage() {
   const [params, setParams] = useSearchParams()
-  const requested = params.get("view")
-  const view: LibraryView = requested === "projects" || requested === "reports" ? requested : "papers"
+  const view: LibraryView = params.get("view") === "projects" ? "projects" : "papers"
   const setView = (next: LibraryView) => setParams((current) => { current.set("view", next); return current }, { replace: true })
   return <section className="grid min-w-0 gap-5">
-    <PageHeader eyebrow="个人研究空间" title="我的资料库" description="集中管理收藏论文、研究项目和固定版本报告。" />
-    <div className="grid grid-cols-3 rounded-xl bg-muted p-1" role="tablist" aria-label="资料库内容">
-      {[{ value: "papers", label: "论文", icon: FileText }, { value: "projects", label: "研究项目", icon: GitBranch }, { value: "reports", label: "报告", icon: Archive }].map((item) => <button key={item.value} id={`library-tab-${item.value}`} type="button" role="tab" aria-controls="library-tabpanel" aria-selected={view === item.value} tabIndex={view === item.value ? 0 : -1} onClick={() => setView(item.value as LibraryView)} className="flex min-h-11 items-center justify-center gap-2 rounded-lg px-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:shadow-sm"><item.icon className="size-4" /><span className="max-sm:sr-only">{item.label}</span></button>)}
+    <PageHeader eyebrow="个人研究空间" title="我的资料库" description="集中管理收藏论文和研究项目。" />
+    <div className="grid grid-cols-2 rounded-xl bg-muted p-1" role="tablist" aria-label="资料库内容">
+      {[{ value: "papers", label: "论文", icon: FileText }, { value: "projects", label: "研究项目", icon: GitBranch }].map((item) => <button key={item.value} id={`library-tab-${item.value}`} type="button" role="tab" aria-controls="library-tabpanel" aria-selected={view === item.value} tabIndex={view === item.value ? 0 : -1} onClick={() => setView(item.value as LibraryView)} className="flex min-h-11 items-center justify-center gap-2 rounded-lg px-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:shadow-sm"><item.icon className="size-4" /><span className="max-sm:sr-only">{item.label}</span></button>)}
     </div>
-    <div id="library-tabpanel" role="tabpanel" aria-labelledby={`library-tab-${view}`}>{view === "papers" ? <PaperLibrary /> : view === "projects" ? <ProjectLibrary /> : <ReportLibrary />}</div>
+    <div id="library-tabpanel" role="tabpanel" aria-labelledby={`library-tab-${view}`}>{view === "papers" ? <PaperLibrary /> : <ProjectLibrary />}</div>
   </section>
 }
 
@@ -54,13 +53,6 @@ function ProjectLibrary() {
     <Card className="h-fit"><CardHeader><CardTitle className="flex items-center gap-2 text-lg"><FolderPlus className="size-4" />创建研究项目</CardTitle></CardHeader><CardContent><form className="grid gap-3" onSubmit={submit}><div className="grid gap-2"><Label htmlFor="new-project-title">项目名称</Label><Input id="new-project-title" className="min-h-11" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例如：可追溯 RAG 研究" /></div><div className="grid gap-2"><Label htmlFor="new-project-description">研究说明</Label><Textarea id="new-project-description" maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="研究问题、范围和预期产物" /></div><Button className="min-h-11" disabled={!title.trim() || create.isPending}>{create.isPending ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <FolderPlus className="size-4" />}创建项目</Button></form></CardContent></Card>
     <div className="min-w-0"><div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-lg font-semibold">{showArchived ? "已归档项目" : "进行中的项目"}</h2><p className="mt-1 text-sm text-muted-foreground">项目不会扩大 Run、论文、报告或引用的访问权限。</p></div><Button variant="outline" className="min-h-11" onClick={() => setShowArchived((value) => !value)}>{showArchived ? "查看进行中" : "查看已归档"}</Button></div>{projectsQuery.isLoading ? <LoadingState label="\u6b63\u5728\u8bfb\u53d6\u7814\u7a76\u9879\u76ee" skeleton /> : null}{projectsQuery.isError ? <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 p-4 text-sm text-destructive"><span>\u7814\u7a76\u9879\u76ee\u8bfb\u53d6\u5931\u8d25\u3002\u8bf7\u786e\u8ba4\u4ecd\u5904\u4e8e\u767b\u5f55\u72b6\u6001\u540e\u91cd\u8bd5\u3002</span><Button variant="outline" onClick={() => void projectsQuery.refetch()}>\u91cd\u8bd5</Button></div> : null}<div className="grid gap-3 md:grid-cols-2">{projects.map((project) => <Link key={project.id} to={`/library/projects/${project.id}`} className="min-w-0 rounded-xl border p-4 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><div className="flex min-w-0 items-start justify-between gap-2"><h3 className="break-words font-semibold [overflow-wrap:anywhere]">{project.title}</h3><Badge variant="outline">{project.status === "archived" ? "已归档" : "进行中"}</Badge></div>{project.description ? <p className="mt-2 line-clamp-2 break-words text-sm leading-6 text-muted-foreground">{project.description}</p> : null}<div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">{project.item_count != null ? <span>{project.item_count} 项资料</span> : null}{project.stale_item_count != null && project.stale_item_count > 0 ? <span>{project.stale_item_count} 项待更新</span> : null}<span>更新于 {formatLocalDateTime(project.updated_at)}</span></div></Link>)}</div>{!projects.length && !projectsQuery.isLoading && !projectsQuery.isError ? <AppEmptyState title={showArchived ? "没有已归档项目" : "还没有研究项目"} description={showArchived ? "归档后的项目会保留历史版本并显示在这里。" : "创建项目后，可以从 Run、论文和报告加入资料。"} /> : null}</div>
   </div>
-}
-
-function ReportLibrary() {
-  const reports = useResearchReportLibraryQuery()
-  if (reports.isLoading) return <LoadingState label="正在读取研究报告" skeleton />
-  if (reports.isError) return <p role="alert" className="rounded-xl border border-destructive/40 p-4 text-sm text-destructive">报告读取失败，未把网络错误解释为没有报告。</p>
-  return <section aria-labelledby="library-reports-heading"><div className="mb-3"><h2 id="library-reports-heading" className="text-lg font-semibold">研究报告</h2><p className="mt-1 text-sm text-muted-foreground">每条记录固定到明确版本；历史版本不会静默漂移。</p></div><div className="grid gap-3 lg:grid-cols-2">{(reports.data ?? []).map((report) => report.status === "inaccessible" ? <article key={`${report.artifact_id}-${report.artifact_version}`} className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">报告不可访问，标题、主题与引用已隐藏。</article> : <article key={`${report.artifact_id}-${report.artifact_version}`} className="min-w-0 rounded-xl border p-4"><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">v{report.artifact_version}</Badge><Badge variant={report.status === "stale" ? "outline" : "secondary"}>{report.status === "stale" ? "历史/已失效" : "当前有效"}</Badge></div><h3 className="mt-3 break-words font-semibold [overflow-wrap:anywhere]">{report.title}</h3><p className="mt-1 break-words text-sm text-muted-foreground">{report.topic}</p><p className="mt-2 text-xs text-muted-foreground">来源：{report.run_title}</p><div className="mt-4 flex flex-wrap gap-2"><Button asChild variant="outline" className="min-h-11"><Link to={`/runs/${report.run_id}/reports/${report.artifact_version}`}>打开报告</Link></Button><AddToProjectDialog item={{ item_type: "research_report", artifact_id: report.artifact_id, artifact_version: report.artifact_version }} /></div></article>)}</div>{!reports.data?.length ? <AppEmptyState title="还没有研究报告" description="完成主题调研并通过引用校验后，报告会出现在这里。" /> : null}</section>
 }
 
 function PaperLibrary() {
