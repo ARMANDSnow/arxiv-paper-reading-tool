@@ -1,7 +1,7 @@
 ﻿from __future__ import annotations
 
 import sqlite3
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 
@@ -16,7 +16,7 @@ def _workspace(conn: sqlite3.Connection, workspace_id: str, user_id: int) -> sql
     ).fetchone()
     if row is None:
         raise ValueError("workspace not found")
-    return row
+    return cast(sqlite3.Row, row)
 
 
 def list_workspaces(conn: sqlite3.Connection, user_id: int) -> list[dict[str, Any]]:

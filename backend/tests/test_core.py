@@ -2006,12 +2006,12 @@ def test_api_streams_and_persists_general_chat(api_client, monkeypatch):
     get_settings.cache_clear()
     captured: list[list[dict[str, str]]] = []
 
-    def fake_stream(_self, messages):
-        captured.append(messages)
-        yield "你好"
-        yield "，世界"
+    def fake_chat(_self, messages, tools=None, tool_choice=None, **_kwargs):
+        del tools, tool_choice
+        captured.append([dict(message) for message in messages])
+        return {"role": "assistant", "content": "你好，世界"}
 
-    monkeypatch.setattr("backend.app.services.conversations.LLMClient.stream", fake_stream)
+    monkeypatch.setattr("backend.app.services.conversations.LLMClient.chat", fake_chat)
     thread = api_client.post("/api/chat/threads", json={}).json()
     response = api_client.post(
         "/api/chat/runs",
@@ -2039,7 +2039,70 @@ def test_api_streams_and_persists_general_chat(api_client, monkeypatch):
     get_settings.cache_clear()
 
 
-def test_chat_route_explicit_research_is_atomic_idempotent_and_persists_parts(api_client):
+def test_agent_chat_persists_tool_parts_and_rebuilds_provider_history(api_client, monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    get_settings.cache_clear()
+    responses = iter(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "skill-call-1",
+                        "type": "function",
+                        "function": {"name": "load_skill", "arguments": '{"name":"paper_research"}'},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "已按研究 Skill 回答。"},
+        ]
+    )
+
+    def fake_chat(_self, _messages, **_kwargs):
+        return next(responses)
+
+    monkeypatch.setattr("backend.app.services.conversations.LLMClient.chat", fake_chat)
+    thread = api_client.post("/api/chat/threads", json={}).json()
+    response = api_client.post(
+        "/api/chat/runs",
+        json={
+            "thread_id": thread["id"],
+            "operation": "append",
+            "user_message": {"id": "agent-u1", "content": "调研 RAG"},
+            "assistant_message_id": "agent-a1",
+            "agent_mode": "deep_research",
+        },
+    )
+    assert response.status_code == 200
+    assert "event: tool.started" in response.text
+    assert "event: tool.completed" in response.text
+    repository = api_client.get(f"/api/chat/threads/{thread['id']}/messages").json()
+    parts = repository["messages"][1]["content_parts"]
+    assert parts[0]["type"] == "tool-call"
+    assert parts[0]["toolName"] == "load_skill"
+    assert parts[0]["result"]["name"] == "paper_research"
+    assert parts[1] == {"type": "text", "text": "已按研究 Skill 回答。"}
+
+    with connect() as conn:
+        second = prepare_run(
+            conn,
+            thread_id=thread["id"],
+            user_message={"id": "agent-u2", "parent_id": "agent-a1", "content": "继续"},
+            parent_message_id=None,
+            assistant_message_id="agent-a2",
+            source_message_id=None,
+            message_token_limit=12000,
+            agent_mode="deep_research",
+        )
+        messages = build_model_messages(conn, second)
+    roles = [message["role"] for message in messages]
+    assert roles[-5:] == ["user", "assistant", "tool", "assistant", "user"]
+    assert messages[-3]["name"] == "load_skill"
+    get_settings.cache_clear()
+
+
+def test_chat_route_explicit_research_selects_agent_profile_without_writes(api_client):
     thread = api_client.post("/api/chat/threads", json={}).json()
     payload = {
         "thread_id": thread["id"],
@@ -2049,37 +2112,21 @@ def test_chat_route_explicit_research_is_atomic_idempotent_and_persists_parts(ap
     }
     first = api_client.post("/api/chat/route", json=payload)
     assert first.status_code == 200
-    assert first.json()["route"] == "research_run"
-    run_id = first.json()["run"]["id"]
-    assert first.json()["reason"] == "explicit"
+    assert first.json() == {
+        "route": "agent_chat",
+        "reason": "explicit",
+        "agent_mode": "deep_research",
+    }
 
     replay = api_client.post("/api/chat/route", json=payload)
     assert replay.status_code == 200
-    assert replay.json()["run"]["id"] == run_id
+    assert replay.json() == first.json()
     with connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM research_runs WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 1
-        assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 2
-    repository = api_client.get(f"/api/chat/threads/{thread['id']}/messages").json()
-    assert repository["headId"] == "route-a1"
-    assert repository["messages"][0]["content_parts"] == [
-        {"type": "text", "text": "调研 RAG 检索优化论文"}
-    ]
-    card_parts = repository["messages"][1]["content_parts"]
-    assert card_parts[-1] == {
-        "type": "data",
-        "name": "research-run",
-        "data": {"run_id": run_id},
-    }
-    assert "content_parts_json" not in repository["messages"][1]
-
-    conflict = api_client.post(
-        "/api/chat/route",
-        json={**payload, "user_message": {"id": "route-u1", "content": "different"}},
-    )
-    assert conflict.status_code == 409
+        assert conn.execute("SELECT COUNT(*) FROM research_runs WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
 
 
-def test_topic_research_without_llm_configuration_fails_explicitly(api_client):
+def test_agent_research_without_llm_configuration_fails_before_writes(api_client):
     thread = api_client.post("/api/chat/threads", json={}).json()
     routed = api_client.post(
         "/api/chat/route",
@@ -2091,29 +2138,24 @@ def test_topic_research_without_llm_configuration_fails_explicitly(api_client):
         },
     )
     assert routed.status_code == 200
-    run_id = routed.json()["run"]["id"]
-    failed = None
-    for _ in range(80):
-        snapshot = api_client.get(f"/api/research/runs/{run_id}")
-        assert snapshot.status_code == 200
-        if snapshot.json()["status"] == "failed":
-            failed = snapshot.json()
-            break
-        import time
-
-        time.sleep(0.02)
-    assert failed is not None, json.dumps(snapshot.json(), ensure_ascii=False)
-    assert failed["mode"] == "topic"
-    assert len(failed["steps"]) == 17
-    assert failed["error_code"] == "llm_configuration_unavailable"
-    assert failed["error_message"] == "主题调研需要真实模型配置；当前 LLM_API_KEY 未配置。"
-    serialized = json.dumps(failed, ensure_ascii=False)
-    assert "Authorization" not in serialized
-    assert "Bearer" not in serialized
-    assert "/Users/" not in serialized
+    assert routed.json()["route"] == "agent_chat"
+    response = api_client.post(
+        "/api/chat/runs",
+        json={
+            "thread_id": thread["id"],
+            "operation": "append",
+            "user_message": {"id": "missing-llm-u", "content": "调研 RAG 证据链论文"},
+            "assistant_message_id": "missing-llm-a",
+            "agent_mode": "deep_research",
+        },
+    )
+    assert response.status_code == 503
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM research_runs WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
 
 
-def test_chat_route_replay_skips_unstable_auto_classifier(api_client):
+def test_chat_route_is_side_effect_free_and_reclassifies_auto_requests(api_client):
     class UnstableClassifier:
         calls = 0
 
@@ -2135,31 +2177,34 @@ def test_chat_route_replay_skips_unstable_auto_classifier(api_client):
         }
         first = api_client.post("/api/chat/route", json=payload)
         replay = api_client.post("/api/chat/route", json=payload)
-        assert first.status_code == replay.status_code == 200
-        assert replay.json()["run"]["id"] == first.json()["run"]["id"]
-        assert replay.json()["reason"] == "model"
-        assert classifier.calls == 1
+        assert first.status_code == 200
+        assert first.json()["route"] == "agent_chat"
+        assert replay.status_code == 503
+        assert classifier.calls == 2
+        with connect() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (thread["id"],)).fetchone()[0] == 0
     finally:
         app.dependency_overrides.pop(get_chat_route_classifier, None)
 
 
-def test_chat_route_rolls_back_every_write_when_run_insert_fails(api_client, monkeypatch):
+def test_chat_route_no_longer_calls_legacy_topic_run_creation(api_client, monkeypatch):
     thread = api_client.post("/api/chat/threads", json={}).json()
 
     def injected_failure(*_args, **_kwargs):
         raise RuntimeError("injected after user message")
 
     monkeypatch.setattr("backend.app.services.chat_routing.insert_topic_research_run", injected_failure)
-    with pytest.raises(RuntimeError, match="injected"):
-        api_client.post(
-            "/api/chat/route",
-            json={
-                "thread_id": thread["id"],
-                "mode": "deep_research",
-                "user_message": {"id": "rollback-u", "content": "调研事务回滚"},
-                "assistant_message_id": "rollback-a",
-            },
-        )
+    response = api_client.post(
+        "/api/chat/route",
+        json={
+            "thread_id": thread["id"],
+            "mode": "deep_research",
+            "user_message": {"id": "rollback-u", "content": "调研事务回滚"},
+            "assistant_message_id": "rollback-a",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["route"] == "agent_chat"
     with connect() as conn:
         assert conn.execute(
             "SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (thread["id"],)
@@ -2173,11 +2218,10 @@ def test_chat_stream_redacts_provider_exception_from_sse_and_database(api_client
     monkeypatch.setenv("LLM_API_KEY", "configured-test-key")
     get_settings.cache_clear()
 
-    def failing_stream(_self, _messages):
+    def failing_chat(_self, _messages, **_kwargs):
         raise RuntimeError("Authorization: Bearer secret-value /Users/private provider-body")
-        yield "unreachable"
 
-    monkeypatch.setattr("backend.app.services.conversations.LLMClient.stream", failing_stream)
+    monkeypatch.setattr("backend.app.services.conversations.LLMClient.chat", failing_chat)
     thread = api_client.post("/api/chat/threads", json={}).json()
     response = api_client.post(
         "/api/chat/runs",
@@ -2227,7 +2271,11 @@ def test_chat_route_modes_and_unavailable_classifier_do_not_write(api_client):
         },
     )
     assert deterministic.status_code == 200
-    assert deterministic.json()["reason"] == "deterministic"
+    assert deterministic.json() == {
+        "route": "agent_chat",
+        "reason": "deterministic",
+        "agent_mode": "deep_research",
+    }
 
     ambiguous_thread = api_client.post("/api/chat/threads", json={}).json()
     unavailable = api_client.post(

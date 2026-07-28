@@ -58,13 +58,13 @@ API Key 只从 `LLM_API_KEY` 环境变量读取。登录 Session 默认保存在
 
 论文来源抓取仍由用户在论文库手动触发；元数据入库或 PDF 上传成功后，系统会自动在后台完成 PDF 下载、Docling 解析、分块与索引。任务持久化在 SQLite 中，支持租约接管、有界重试和单篇失败隔离。`PAPER_PROCESSING_TIMEOUT_SECONDS` 是单篇 Docling 子进程的硬超时；测试或只读维护时可设 `PAPER_PROCESSING_ENABLED=false` 停用内嵌执行器，已排队任务不会丢失。
 
-普通 Chat 默认请求 provider 流式输出；如果 OpenAI-compatible 网关只支持非流式 Chat Completions，可显式设置 `LLM_STREAMING=false`。此模式仍通过应用 SSE 返回结果，但每次生成只发送一次非流式 provider 请求，不做流式失败后的隐藏重试。
+Chat 统一通过应用 SSE 返回消息与工具状态。通用 Agent Runtime 第一版使用非流式 OpenAI-compatible Chat Completions 完成每一轮 action 选择，再把 `tool.started`、`tool.completed` 和最终消息发给前端；它不依赖 provider 的流式 tool-call 支持。
 
-主页 Chat 支持“自动判断 / 普通对话 / 深度研究”三种模式。普通 Chat 仍只发送系统提示和当前对话分支历史；深度研究会原子创建 17 步 `topic` Run，但 UI 聚合为“定义研究”到“核验与成稿”的 7 个可理解阶段，需要审计时仍可展开原始 17 步。调研依次完成 ResearchBrief、检索/筛选、全文与 PaperBrief、综合计划、对比矩阵、跨论文 Claims、Citation Registry、严格引用验证和版本化研究报告。资料库项目另使用独立的 7 步 `project.*` Run，不改变 topic 或 standalone Harness 契约。缺少真实模型配置时会明确失败为 configuration unavailable，不会生成伪调研数据。
+主页 Chat 支持“自动判断 / 普通对话 / 深度研究”三种模式，四类场景——普通 Chat、单篇论文 Chat、Workspace Chat 和 Deep Research——共用同一个 assistant-ui Chatbox 与同一个无业务语义 Agent Loop。差异只来自 system prompt、会话绑定、可用工具和按需加载的 Skill。Deep Research 不再创建新的固定 17 步 `topic` Run，也不展示 7 阶段 Workflow；模型可按需调用 Workspace/arXiv 搜索、摘要/全文读取和 `load_skill`。旧 Research Run、项目 Artifact 和报告路由暂留用于历史数据读取，不进入新 Agent 的执行路径。缺少真实模型配置时会明确失败，不会生成伪调研数据。
 
 ## 数据库 schema
 
-当前 schema version 10 支持 v2→v3→v4→v5→v6→v7→v8→v9→v10 连续迁移。v10 新增持久化论文加工任务、阶段、重试与租约字段；v9 的研究项目权限和可追溯依赖契约保持不变。更早的 `arxiv_id/file_path` v0 schema 不提供自动迁移；不得在未备份或未确认归属时重建这类用户数据库。开发新功能可显式设置独立 `DATABASE_PATH`。只有确认没有需要保留的数据后，才执行破坏性重建：
+当前 schema version 11 支持 v2→v3→v4→v5→v6→v7→v8→v9→v10→v11 连续迁移。v10 新增持久化论文加工任务，v11 新增 owner-only Workspace 与 Chat 绑定；新 Agent 复用现有 Chat 表，没有增加重复的 workflow/step 表。更早的 `arxiv_id/file_path` v0 schema 不提供自动迁移；不得在未备份或未确认归属时重建这类用户数据库。开发新功能可显式设置独立 `DATABASE_PATH`。只有确认没有需要保留的数据后，才执行破坏性重建：
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\reset_database.py --database backend\data\arxiv_wiki.sqlite3 --apply
@@ -101,7 +101,7 @@ $env:RUN_REAL_LLM_TESTS="true"
 .\.venv\Scripts\python.exe scripts\real_chat_smoke.py
 ```
 
-真实 topic research smoke 需在启动后端前配置 `LLM_API_KEY`；使用非默认兼容服务时同时设置 `LLM_BASE_URL` 和 `LLM_CHAT_MODEL`，重启后端后在主页显式选择“深度研究”。`LLM_BASE_URL` 应指向 API 前缀（常见为以 `/v1` 结尾），客户端会追加 `/chat/completions`。若 provider 不支持 OpenAI 的 `response_format=json_object`，还需显式设置 `LLM_JSON_RESPONSE_FORMAT=false`；本地仍会用提示中的完整 JSON Schema 和 strict Pydantic 校验 fail closed，且不会在一个预算槽内暗中重试第二次模型调用。该流程会调用真实模型、arXiv 和可能的 PDF/Docling，运行前应确认费用与默认 50/12/40/100/30 分钟预算。
+真实 Deep Research smoke 需在启动后端前配置 `LLM_API_KEY`；使用非默认兼容服务时同时设置 `LLM_BASE_URL` 和 `LLM_CHAT_MODEL`，重启后端后在主页显式选择“深度研究”。`LLM_BASE_URL` 应指向 API 前缀（常见为以 `/v1` 结尾），客户端会追加 `/chat/completions`。该流程可能执行多轮模型调用、arXiv 请求以及 PDF/Docling 处理，运行前应确认费用与耗时。
 
 ## 后端结构
 
@@ -114,13 +114,14 @@ FastAPI 后端按 `api -> services -> repositories -> db` 分层；认证依赖�
 - 内容寻址存储：PDF 按 SHA-256 去重缓存，Docling 解析结果与源文件 hash 绑定
 - 论文结构化解析：从已解析正文生成 summary、concepts、methods、experiments Wiki 内容
 - 论文 Wiki 与检索：标题、作者、关键词、类别、概念标签和 Wiki 检索
-- 主页通用 Chat：真实模型多轮对话，只携带当前消息树分支，支持服务端持久化、编辑、重新生成、分支切换和显式 Fork；`/api/chat/route` 保守区分普通 Chat 与 Research Run
-- Research Workflow：Chat 以 assistant-ui 原生 `research-run` data part 持久化 topic Run 卡片；共享 Workflow 展示 ResearchBrief、候选/入选/排除、全文阶段、真实预算、工具摘要、PaperBrief、对比矩阵、Claims、Citation Registry 和版本化报告，并支持 Evidence 定位、stale 状态、报告重生成、安全暂停/继续/停止、Decision 与 SSE 续传；standalone Harness 继续运行确定性三步骨架
+- 统一 Agent Chat：普通 Chat、单篇论文 Chat、Workspace Chat 和 Deep Research 共用消息树、SSE 与 assistant-ui Chatbox；`/api/chat/route` 只选择 Agent profile，不创建业务 Run
+- 最小 Agent 工具：只暴露 Workspace/arXiv 论文搜索、摘要/全文读取和 `load_skill`；Workspace ACL 在工具边界强制执行，arXiv 结果不会自动加入 Workspace
+- 上下文与工具记录：assistant tool call、参数、结果、错误和最终回答按真实顺序持久化为原生 `tool-call` content parts，可从历史消息重建下一轮模型输入
 - 研究项目：在“我的资料库”管理 Run/论文/固定报告版本，查看 Coverage、主题簇、时间线、可键盘操作关系图、Artifact 版本和 Citation→Evidence，并支持 stale/inaccessible 投影与重新分析
 - 单篇阅读工作台：PDF/解析文本/概要/笔记与 Chat 并排，支持消息编辑、重新生成、分支和服务端历史
 - 后端跨论文问答：Agent 通过 FTS5 与语义重排搜索当前正文 Chunk，只允许引用已打开证据；当前无独立前端入口
 - 学习管理：收藏、笔记、评论、阅读历史、关注主题和对比阅读
-- 组件边界：固定研究步骤使用规划器、生成器、检索器和校验服务等职责型组件；只有需要多轮自主工具调用的跨论文问答保留 Agent 语义
+- 组件边界：Agent Runtime 只负责“模型选择 action → 调用工具 → 追加 observation → 继续/停止”；论文业务语义仅存在于 prompt、Skill 和工具适配器
 - 离线质量验收：版本化 RAG Citation entailment/coverage gold set、strict prediction scorer、可选单请求 LLM judge、规范化 JSON/Markdown 报告；真实 judge 未授权运行时明确显示“未验证”
 - 进阶预留：研究脉络、订阅推荐、概念知识图谱
 

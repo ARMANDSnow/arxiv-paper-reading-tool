@@ -7,6 +7,7 @@ Agent 续写入口：
 
 | Iteration | Title | Status | Notes |
 | --- | --- | --- | --- |
+| [iter19](iteration_iter19_generic_agent_runtime.md) | 通用 Agent Runtime 与统一 Chat | Complete | 复用 assistant-ui Chatbox，建立无业务语义 Loop、五个最小工具与 Skill Loader，Deep Research 不再创建固定 17 步 topic Run；98 项定向测试、strict mypy 与 build 通过。 |
 | [iter18](iteration_iter18_workspace-chat-context.md) | Workspace Chat Context | Complete | Owner-only Workspace context, composer-level pre-message binding, and persisted Chat context. |
 | [iter17](iteration_iter17_async-paper-processing.md) | 去 Agent 化与异步论文加工基建 | Complete | schema v10 持久化加工任务；手动导入/上传后自动异步下载、子进程 Docling、分块索引，含总超时、租约栅栏、有界重试和失败隔离；158 tests、mypy、build 通过。 |
 | [iter16](iteration_iter16_research-quality-evaluation.md) | 可复现研究质量评测与验收证据 | Complete | 5 篇公开论文/60 案例 gold set、离线 strict judge/scorer、认证 120 论文/100 并发 smoke、重启恢复与连续三视口演示；真实 judge 未授权，质量阈值明确未验证。 |

@@ -1,15 +1,19 @@
 # Agent Handoff
 
-最后更新：2026-07-21，Iter17 去 Agent 化与异步论文加工基建 closeout。
+最后更新：2026-07-28，Iter19 通用 Agent Runtime 与统一 Chat closeout。
 
 ## Current Status
 
+- 2026-07-28 完成 Iter19：新增不含论文业务语义的通用 tool-calling loop；Deep Research 只通过 profile、prompt、五个最小工具和单一按需 Skill 与普通 Chat 区分。`/api/chat/route` 已改为无副作用 profile 选择，不再创建固定 17 步 topic Run。Chat 持久化 assistant tool call/result，历史可重建 provider 上下文，SSE 与 assistant-ui 使用原生 `tool-call` parts。主页活动路径移除 Workflow、Run bar、全局 Task Center 与 Research Run renderer。验证为 98 项定向测试、strict mypy、前端 build；全量 168 passed / 1 个可在干净 HEAD 复现的旧固定步数测试失败。详见 `docs/iterations/iteration_iter19_generic_agent_runtime.md`。
+- 新 Deep Research 的执行真相是 `system prompt + 当前消息分支 + tool schemas + 已加载 Skill + tool observations`。Agent Runtime 不读取 Workspace、论文、Citation、Artifact 或 Report 状态；这些约束位于 `agent_tools.py` 与 prompt/Skill。
+- Deep profile 恰好暴露 `search_paper_from_workspace`、`search_paper_from_arxiv`、`read_abstract`、`read_complete_paper`、`load_skill`。Workspace 搜索严格 owner-scoped；arXiv 候选不会自动进入 Workspace。
+- 旧 `research_runs/research_steps`、Research API、Run/Report 页面与项目 Artifact 暂留作历史数据和项目功能兼容，但新 Chat 不再写入它们。不要重新把旧 Workflow 接回 Deep Research。
 - 2026-07-21 完成 Iter17：schema v10 新增持久化论文加工任务、租约/心跳/generation fencing、有界重试与失败隔离。arXiv/USENIX/SIGOPS 仍由用户手动触发来源抓取，元数据入库和 PDF 上传后自动异步下载、独立子进程 Docling、分块与 FTS；下载有总时限，上传请求不解析 PDF，关键写入重验用户/ACL/source hash。固定流程组件完成职责型去 Agent 化，`agent_name` 仅兼容保留。验证为 158 tests、strict mypy、build；三路收尾复核无阻断项。详见 `docs/iterations/iteration_iter17_async-paper-processing.md`。
 - 2026-07-17 完成全功能真实网页巡检与 Bugfix：真实导入/Docling/概要/Paper Chat/目录推荐/项目/17 步 topic Run/Citation 定位均从网页完成。修复长文 Markdown 失真、显式命名论文被本地检索漏掉、根目录聚合计数矛盾、移动触控尺寸和收藏/项目无障碍问题。验证为 146 tests、strict mypy、build、9 Playwright passed / 6 skipped，真实浏览器 console error 为 0；详见 `docs/iterations/bugfix_2026-07-17_full-web-ui-audit.md`。
 - 2026-07-17 完成 Iter16：新增 5 篇公开 RAG 论文/60 adjudicated 案例的 Citation entailment/coverage gold set、strict prediction scorer 与可选单请求 LLM judge、规范化 JSON/Markdown 报告、认证 v9/120 论文/100 并发 smoke、executor 重启恢复和连续三视口答辩路径。另经用户授权完成隔离真实普通 Chat 前端 smoke，并修复空 provider 文本被误记成功及非流式兼容问题；固定 60-case 真实 judge 仍未授权运行，质量报告明确为 `not_evaluated`，不得声明 `>90%` 已达成。详见 `docs/iterations/iteration_iter16_research-quality-evaluation.md` 和 `evaluation/README.md`。
 - 2026-07-17 完成 fresh v9 与 iter15 真实数据副本的三视口网页走查；真实普通 Chat 和 7,406-token 全文 Paper Chat 成功。修复 UTC 时间误显示、全文就绪仍标待处理、Select 32px 触点、时间线乱序/英文类型、论文内部 ID 暴露和 30 篇候选一次铺满，并约束后续 Timeline Agent 使用中文叙述。验证为 122 tests、strict mypy、build、9 Playwright passed / 6 skipped；详见 `docs/iterations/iteration_frontend-audit-2026-07-17.md`。
 
-- 当前分支：`codex/iter17-async-paper-processing`。本轮从 `main` @ `5026606` 开始；工作树原有的 `package-lock.json` 用户改动未纳入 Iter17 提交。
+- 当前分支：`codex/task2-deliverable`，本轮基线为 `ba8cd5b`。Iter19 尚未提交；工作树原有的 schema/runner 修改和本地诊断文件未被覆盖或纳入。
 - iter15 已在隔离数据库副本上完成真实 `gpt-5.5-medium` 项目分析：成功 Run 为 7/7 步、3/3 provider 调用，五类项目 Artifact 全部完成；另完成普通 Chat 和约 22k token 全文 Paper Chat。桌面凭据只注入隔离进程，未打印或写入仓库。
 - 真实验证修复了 Run-derived metadata dependency hash 与 manual retry durable identity；修复后同一成功 Run 的 Planner/Cluster/Timeline 各恰好一次调用。严格 Cluster claim/Citation 校验曾拒绝一份不合法模型输出，证明语义关系 fail closed。
 - iter15 将 schema 升至 v9：新增 owner-only 研究项目/项目成员、`mode='project'` 七步 Run、项目级追加版本 Artifact、dependency ledger 和项目 Citation reference。fresh、v8→v9、v2→v9、失败回滚与伪造 v9 fail-closed 已覆盖。
@@ -103,11 +107,12 @@ git diff --check
 
 ## Next Candidates
 
-1. 下一轮按已确认范围一起处理库内搜索工具、文件夹范围语义、DeepResearch 作为 Chat 能力接入，以及唯一工具型 Agent/`qa_agent.py` 的兼容迁移；不要重新把固定步骤命名为 Agent。
-2. 让 topic DeepResearch 复用 v10 持久化加工任务：等待已有任务、对单篇 fetch/parse 失败做可审计的跳过/降级、保留足够论文时继续，必要时稍后续跑而不是整条 Run 卡死。
-3. 在上述统一执行入口上增加 Context Engineering：明确保留研究目标、已确认事实、论文原始定位与引用链，分层压缩过程信息，并确保摘要可回到原文 Chunk/Evidence。
-4. 经用户单独付费授权后，在固定 60-case gold set 上运行真实 judge；若未达到阈值，保留失败案例并迭代 prompt/evaluator，不得更新产品文案为已达标。
-5. 多实例部署前引入独立任务执行服务/专用队列、Redis Session 与用户级 Run/SSE/模型配额；如需旧 116 篇本地论文，另做可审查的 v0 legacy 迁移。
+1. 在不改变 `read_complete_paper` 工具 schema 的前提下接入 v10 持久化论文加工任务，避免首次读取同步等待 PDF/Docling；单篇失败继续作为 tool observation 返回 Agent。
+2. 为 tool schema、system prompt 与 Skill 增加不可变版本/快照引用；第一版消息已保存 call/result，但长期回放还需解释当时使用的定义版本。
+3. 明确旧 Research Run/Workflow 的历史数据迁移与回滚方案后执行 Phase 6，删除固定 step handler 和不再需要的活动 API/UI；删除前不得让旧状态机重新影响新 Runtime。
+4. 增加 Context Engineering：保留研究目标、已确认事实和论文原始定位，压缩时保留原始消息并让摘要可回到来源。
+5. 经用户单独付费授权后，在固定 60-case gold set 上运行真实 judge；若未达到阈值，保留失败案例并迭代 prompt/evaluator，不得更新产品文案为已达标。
+6. 多实例部署前引入独立任务执行服务/专用队列、Redis Session 与用户级 Agent/SSE/模型配额；如需旧 116 篇本地论文，另做可审查的 v0 legacy 迁移。
 
 ## Git Notes
 
@@ -121,6 +126,8 @@ git diff --check
 - iter15：`docs/iterations/iteration_iter15_research-landscape-projects.md`。
 - iter16：`docs/iterations/iteration_iter16_research-quality-evaluation.md`。
 - iter17：`docs/iterations/iteration_iter17_async-paper-processing.md`。
+- iter18：`docs/iterations/iteration_iter18_workspace-chat-context.md`。
+- iter19：`docs/iterations/iteration_iter19_generic_agent_runtime.md`。
 - 全功能网页巡检：`docs/iterations/bugfix_2026-07-17_full-web-ui-audit.md`。
 - Iter17 按完整迭代规范 commit、不 push；push 前仍需 fetch/rebase 并保留远端及本地用户改动。
 - 2026-07-23 Workspace follow-up: repaired the schema v11 migration bridge for local databases that contain the earlier pre-rebase Workspace table, so startup also creates missing v10 paper-processing tables instead of failing. Recent Chats now scrolls instead of truncating at 12 entries; the composer no longer duplicates route icons. My Library now fetches root papers in parallel with folders, queries only the selected project status, and surfaces failed private reads with a retry action rather than an empty list. Local SQLite folder/items/projects list operations were sub-millisecond; the visible delay came from frontend sequencing and expected post-restart 401s because sessions are in-memory. Validation: 92 targeted backend tests and frontend build passed.

@@ -145,7 +145,7 @@ export type ChatMessageRow = {
   id: string;
   parent_id?: string;
   source_message_id?: string;
-  role: "user" | "assistant" | "system";
+  role: "user" | "assistant" | "system" | "tool";
   content: string;
   content_parts: ChatContentPart[];
   status: "running" | "complete" | "failed";
@@ -153,20 +153,31 @@ export type ChatMessageRow = {
 };
 
 export type ChatTextPart = { type: "text"; text: string };
+export type ChatJsonValue = string | number | boolean | null | readonly ChatJsonValue[] | { readonly [key: string]: ChatJsonValue };
+export type ChatToolCallPart = {
+  type: "tool-call";
+  toolCallId: string;
+  toolName: string;
+  args: { readonly [key: string]: ChatJsonValue };
+  argsText: string;
+  result?: unknown;
+  isError?: boolean;
+  durationMs?: number;
+};
 export type ResearchRunDataPart = {
   type: "data";
   name: "research-run";
   data: { run_id: string };
 };
-export type ChatContentPart = ChatTextPart | ResearchRunDataPart;
+export type ChatContentPart = ChatTextPart | ChatToolCallPart | ResearchRunDataPart;
 
 export type ChatRouteMode = "auto" | "normal" | "deep_research";
 export type ChatRouteResponse =
   | { route: "normal_chat"; reason: "explicit" | "deterministic" | "model" }
   | {
-      route: "research_run";
+      route: "agent_chat";
       reason: "explicit" | "deterministic" | "model";
-      run: ResearchRun;
+      agent_mode: "deep_research";
     };
 
 export type ChatMessageRepository = {

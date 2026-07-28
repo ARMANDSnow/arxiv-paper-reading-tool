@@ -8,6 +8,7 @@ import {
   type ChatModelAdapter,
   type ThreadHistoryAdapter,
   type ThreadMessage,
+  type ToolCallMessagePartProps,
   useAui,
   useAuiState,
   useLocalRuntime,
@@ -27,16 +28,16 @@ import {
   Send,
   Sparkles,
   Square,
+  Wrench,
   X,
 } from "lucide-react"
-import { createContext, type FormEvent, type ReactNode, useContext, useMemo, useRef, useState } from "react"
+import { createContext, type FormEvent, useContext, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { API_BASE, fetchChatMessages, routeChatMessage, updateChatThreadHead } from "@/api"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { ResearchRunDataUI, ResearchRunUiContext } from "@/components/chat/research-run-message"
 import { queryKeys, useUpdateChatThreadWorkspaceMutation, useWorkspacesQuery } from "@/lib/query-hooks"
-import type { ChatContentPart, ChatRouteMode, ChatThread, ResearchRun } from "@/types"
+import type { ChatContentPart, ChatRouteMode, ChatThread, ChatToolCallPart } from "@/types"
 
 type ChatThreadProps = {
   thread: ChatThread
@@ -44,11 +45,8 @@ type ChatThreadProps = {
   emptyDescription: string
   placeholder: string
   hero?: boolean
-  onOpenRun?: (runId: string, opener?: HTMLElement | null) => void
-  runBar?: ReactNode
   initialMode?: ChatRouteMode
   routingEnabled?: boolean
-  onResearchRunCreated?: (runId: string) => void
   workspaceSelectionEnabled?: boolean
 }
 
@@ -57,7 +55,6 @@ type ChatScope = {
 }
 
 const ChatScopeContext = createContext<ChatScope | null>(null)
-const noop = () => undefined
 
 function messageText(message: ThreadMessage): string {
   return message.content
@@ -87,6 +84,7 @@ async function* streamNormalChat(
   threadId: string,
   persistedIds: Set<string>,
   options: Parameters<ChatModelAdapter["run"]>[0],
+  agentMode: "normal" | "deep_research" = "normal",
 ): AsyncGenerator<{ content: ChatContentPart[] }> {
   const messages = options.messages
   const current = messages[messages.length - 1]
@@ -113,6 +111,7 @@ async function* streamNormalChat(
       parent_message_id: regenerate ? current.id : undefined,
       assistant_message_id: assistantMessageId,
       message_token_limit: 12000,
+      agent_mode: agentMode,
     }),
   })
   if (!response.ok) throw new Error(await responseError(response))
@@ -124,6 +123,13 @@ async function* streamNormalChat(
   const decoder = new TextDecoder()
   let buffer = ""
   let accumulated = ""
+  let accumulatedParts: ChatContentPart[] = []
+
+  const upsertToolPart = (part: ChatToolCallPart) => {
+    const index = accumulatedParts.findIndex((item) => item.type === "tool-call" && item.toolCallId === part.toolCallId)
+    if (index === -1) accumulatedParts.push(part)
+    else accumulatedParts[index] = part
+  }
 
   while (true) {
     const { value, done } = await reader.read()
@@ -134,15 +140,20 @@ async function* streamNormalChat(
       const event = block.split("\n").find((line) => line.startsWith("event:"))?.slice(6).trim()
       const raw = block.split("\n").find((line) => line.startsWith("data:"))?.slice(5).trim()
       if (!raw) continue
-      const data = JSON.parse(raw) as { delta?: string; message?: string; content?: string }
+      const data = JSON.parse(raw) as { delta?: string; message?: string; content?: string; content_parts?: ChatContentPart[]; part?: ChatToolCallPart }
       if (event === "text.delta" && data.delta) {
         accumulated += data.delta
-        yield { content: [{ type: "text", text: accumulated }] }
+        accumulatedParts = [...accumulatedParts.filter((part) => part.type !== "text"), { type: "text", text: accumulated }]
+        yield { content: accumulatedParts }
+      } else if ((event === "tool.started" || event === "tool.completed") && data.part) {
+        upsertToolPart(data.part)
+        yield { content: [...accumulatedParts] }
       } else if (event === "run.failed") {
         throw new Error(data.message || "回答生成失败")
       } else if (event === "message.completed" && data.content !== undefined) {
         accumulated = data.content
-        yield { content: [{ type: "text", text: accumulated }] }
+        accumulatedParts = data.content_parts ?? [...accumulatedParts.filter((part) => part.type !== "text"), { type: "text", text: accumulated }]
+        yield { content: accumulatedParts }
       }
     }
     if (done) break
@@ -154,14 +165,13 @@ async function* routeAndStreamChat(
   mode: ChatRouteMode,
   persistedIds: Set<string>,
   options: Parameters<ChatModelAdapter["run"]>[0],
-  onResearchRun: (run: ResearchRun) => void,
 ): AsyncGenerator<{ content: ChatContentPart[] }> {
   const messages = options.messages
   const current = messages[messages.length - 1]
   if (!current || current.role !== "user") throw new Error("缺少用户问题")
   const regenerate = persistedIds.has(current.id)
   if (regenerate) {
-    yield* streamNormalChat(threadId, persistedIds, options)
+    yield* streamNormalChat(threadId, persistedIds, options, mode === "deep_research" ? "deep_research" : "normal")
     return
   }
   const previous = messages[messages.length - 2]
@@ -174,16 +184,10 @@ async function* routeAndStreamChat(
     message_token_limit: 12000,
   })
   if (routed.route === "normal_chat") {
-    yield* streamNormalChat(threadId, persistedIds, options)
+    yield* streamNormalChat(threadId, persistedIds, options, "normal")
     return
   }
-  persistedIds.add(current.id)
-  persistedIds.add(assistantMessageId)
-  onResearchRun(routed.run)
-  yield { content: [
-    { type: "text", text: `已创建主题调研任务「${routed.run.title}」。Workflow 将按数据库中的真实步骤检索、筛选与读取论文；缺少模型配置时会明确失败。` },
-    { type: "data", name: "research-run", data: { run_id: routed.run.id } },
-  ] }
+  yield* streamNormalChat(threadId, persistedIds, options, routed.agent_mode)
 }
 
 function BranchPicker() {
@@ -297,13 +301,46 @@ function ForkAction() {
   )
 }
 
+function toolResultSummary(toolName: string, result: unknown, isError?: boolean): string {
+  if (result === undefined) return "正在执行"
+  if (!result || typeof result !== "object") return isError ? "工具执行失败" : "工具已完成"
+  const value = result as Record<string, unknown>
+  if (typeof value.error === "string") return `失败：${value.error}`
+  if (typeof value.count === "number") return `返回 ${value.count} 篇论文`
+  if (toolName === "read_complete_paper") {
+    const chars = typeof value.content === "string" ? value.content.length : 0
+    return `${chars.toLocaleString()} 字符${value.truncated ? "，可继续读取" : "，已读完"}`
+  }
+  if (toolName === "read_abstract") return "摘要已读取"
+  if (toolName === "load_skill" && typeof value.name === "string") return `已加载 ${value.name}`
+  return isError ? "工具执行失败" : "工具已完成"
+}
+
+function ToolCallCard({ toolName, args, result, isError }: ToolCallMessagePartProps) {
+  return (
+    <div className={`my-2 rounded-xl border px-3 py-2.5 ${isError ? "border-destructive/40 bg-destructive/5" : "bg-muted/45"}`}>
+      <div className="flex items-center gap-2 text-xs">
+        <Wrench className={`size-3.5 ${isError ? "text-destructive" : "text-primary"}`} />
+        <span className="font-medium">{toolName}</span>
+        <span className="ml-auto text-muted-foreground">{toolResultSummary(toolName, result, isError)}</span>
+      </div>
+      {Object.keys(args ?? {}).length ? (
+        <details className="mt-2 text-xs text-muted-foreground">
+          <summary className="cursor-pointer select-none">查看参数</summary>
+          <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-background/70 p-2">{JSON.stringify(args, null, 2)}</pre>
+        </details>
+      ) : null}
+    </div>
+  )
+}
+
 function AssistantMessage() {
   const MarkdownText = () => <MarkdownTextPrimitive />
   const hasResearchRun = useAuiState((state) => state.message.content.some((part) => part.type === "data" && part.name === "research-run"))
   return (
     <MessagePrimitive.Root className="group mx-auto grid w-full max-w-3xl gap-2 px-3 py-3">
       <div className="rounded-2xl rounded-bl-md border bg-card px-4 py-3 text-sm leading-7">
-        <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        <MessagePrimitive.Parts components={{ Text: MarkdownText, tools: { Fallback: ToolCallCard } }} />
         <MessagePrimitive.Error>
           <span className="text-destructive">生成失败，请检查模型配置或稍后重试。</span>
         </MessagePrimitive.Error>
@@ -408,12 +445,12 @@ function Composer({ placeholder, hero = false, mode, onModeChange, routingEnable
 }
 
 const modeHint: Record<ChatRouteMode, string> = {
-  auto: "自动判断问题类型；只有明确的主题论文调研才会创建 Research Run。",
-  normal: "普通对话不会创建 Research Run。",
-  deep_research: "深度研究将启动真实、可恢复的主题论文调研；每一步和预算都以数据库记录为准。",
+  auto: "自动判断是否需要论文研究工具；所有回答仍在当前对话中完成。",
+  normal: "普通对话使用当前消息上下文，不创建固定工作流。",
+  deep_research: "深度研究使用通用 Agent Loop，并按需搜索、读取论文或加载 Skill。",
 }
 
-function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, runBar, mode, onModeChange, routingEnabled = false, workspaceSelectionEnabled = false, workspaceId, onWorkspaceChange }: Omit<ChatThreadProps, "thread" | "onOpenRun" | "initialMode"> & { mode: ChatRouteMode; onModeChange: (mode: ChatRouteMode) => void; workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
+function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, mode, onModeChange, routingEnabled = false, workspaceSelectionEnabled = false, workspaceId, onWorkspaceChange }: Omit<ChatThreadProps, "thread" | "initialMode"> & { mode: ChatRouteMode; onModeChange: (mode: ChatRouteMode) => void; workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
   const messageCount = useAuiState((state) => state.thread.messages.length)
 
   if (hero && messageCount === 0) {
@@ -443,14 +480,13 @@ function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, runBar, 
         <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage, UserEditComposer: EditComposer }} />
       </ThreadPrimitive.Viewport>
       <div className="border-t bg-card/80 p-3 backdrop-blur">
-        {runBar}
         <Composer placeholder={placeholder} mode={mode} onModeChange={onModeChange} routingEnabled={routingEnabled} workspaceSelectionEnabled={workspaceSelectionEnabled} workspaceId={workspaceId} onWorkspaceChange={onWorkspaceChange} />
       </div>
     </ThreadPrimitive.Root>
   )
 }
 
-export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, hero = false, onOpenRun = noop, runBar, initialMode = "auto", routingEnabled = false, onResearchRunCreated = noop, workspaceSelectionEnabled = false }: ChatThreadProps) {
+export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, hero = false, initialMode = "auto", routingEnabled = false, workspaceSelectionEnabled = false }: ChatThreadProps) {
   const persistedIdsRef = useRef(new Set<string>())
   const [mode, setMode] = useState<ChatRouteMode>(initialMode)
   const [workspaceId, setWorkspaceId] = useState(thread.workspace_id)
@@ -484,30 +520,23 @@ export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, 
   const adapter = useMemo<ChatModelAdapter>(() => ({
     async *run(options) {
       if (routingEnabled) {
-        yield* routeAndStreamChat(thread.id, mode, persistedIdsRef.current, options, (run) => {
-          queryClient.setQueryData(queryKeys.researchRun(run.id), run)
-          void queryClient.invalidateQueries({ queryKey: queryKeys.researchRuns })
-          onResearchRunCreated(run.id)
-        })
+        yield* routeAndStreamChat(thread.id, mode, persistedIdsRef.current, options)
       } else {
-        yield* streamNormalChat(thread.id, persistedIdsRef.current, options)
+        yield* streamNormalChat(thread.id, persistedIdsRef.current, options, "normal")
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.chatThreads })
     },
-  }), [mode, onResearchRunCreated, queryClient, routingEnabled, thread.id])
+  }), [mode, queryClient, routingEnabled, thread.id])
   const runtime = useLocalRuntime(adapter, { adapters: { history } })
 
   return (
     <ChatScopeContext.Provider value={{ threadId: thread.id }}>
-      <ResearchRunUiContext.Provider value={{ openRun: onOpenRun }}>
       <AssistantRuntimeProvider runtime={runtime}>
-        <ResearchRunDataUI />
         <ChatSurface
           emptyTitle={emptyTitle}
           emptyDescription={emptyDescription}
           placeholder={placeholder}
           hero={hero}
-          runBar={runBar}
           mode={mode}
           onModeChange={setMode}
           routingEnabled={routingEnabled}
@@ -516,7 +545,6 @@ export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, 
           onWorkspaceChange={setWorkspaceId}
         />
       </AssistantRuntimeProvider>
-      </ResearchRunUiContext.Provider>
     </ChatScopeContext.Provider>
   )
 }
