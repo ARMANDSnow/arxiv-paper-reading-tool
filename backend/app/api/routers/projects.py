@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import json
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...auth.dependencies import CurrentUser
@@ -11,40 +10,20 @@ from ...db.connection import connect
 from ...repositories.projects import (
     add_project_item,
     create_project,
-    create_project_analysis_run,
     delete_project,
     get_project,
-    get_latest_project_analysis,
-    get_project_artifact,
-    get_project_citation_evidence,
-    list_project_citation_refs,
-    list_project_artifacts,
     list_projects,
     project_backlinks,
     remove_project_item,
     reorder_project_items,
     set_project_status,
     update_project,
-    validate_project_inputs,
 )
 from ...repositories.research import ResearchConflictError, ResearchNotFoundError
-from ...repositories.research import request_action, resume_run, retry_run
-from ...services.research import ResearchExecutor
-from ...services.research_contracts import ResearchGraph, ResearchGraphEdge, ResearchGraphNode
 
 
 router = APIRouter(prefix="/api/research/projects", tags=["research-projects"])
 PRIVATE_NO_STORE = "private, no-store"
-VIEW_TYPES = {
-    "topic-clusters": "topic_clusters",
-    "topic_clusters": "topic_clusters",
-    "timeline": "research_timeline",
-    "research_timeline": "research_timeline",
-    "graph": "research_graph",
-    "research_graph": "research_graph",
-    "research_landscape_plan": "research_landscape_plan",
-    "project_analysis_validation": "project_analysis_validation",
-}
 
 
 class StrictApiModel(BaseModel):
@@ -137,45 +116,6 @@ def _item_dto(item: dict[str, Any], *, position: int | None = None) -> dict[str,
         result["subtitle"] = "固定报告版本"
         result["source_run_id"] = source.get("run_id")
     return result
-
-
-def _artifact_dto(item: dict[str, Any]) -> dict[str, Any]:
-    dependency_status = str(item.get("dependency_status", "stale"))
-    snapshot = item.get("input_snapshot")
-    if not isinstance(snapshot, dict):
-        encoded = item.get("input_snapshot_json")
-        try:
-            snapshot = json.loads(encoded) if isinstance(encoded, str) else {}
-        except json.JSONDecodeError:
-            snapshot = {}
-        if not isinstance(snapshot, dict):
-            snapshot = {}
-    inputs = snapshot.get("items", []) if isinstance(snapshot, dict) else []
-    input_item_ids = [str(value["id"]) for value in inputs if isinstance(value, dict) and value.get("id")]
-    content = item.get("content") if dependency_status == "current" else None
-    citation_keys = content.get("citation_keys", []) if isinstance(content, dict) else []
-    status_value = str(item.get("status", "stale"))
-    if dependency_status != "current":
-        status_value = dependency_status
-    return {
-        "id": str(item["id"]),
-        "project_id": str(item["project_id"]),
-        "artifact_type": str(item["artifact_type"]),
-        "version": int(item["version"]),
-        "status": status_value,
-        "dependency_status": dependency_status,
-        "is_current": bool(item.get("is_current", False) and dependency_status == "current"),
-        "content": content,
-        "input_item_ids": input_item_ids,
-        "citation_keys": citation_keys if isinstance(citation_keys, list) else [],
-        "created_at": str(item.get("created_at", "")),
-        "updated_at": str(item.get("updated_at", "")),
-        "run_id": str(item.get("run_id", "")),
-    }
-
-
-def _executor(request: Request) -> ResearchExecutor:
-    return cast(ResearchExecutor, request.app.state.research_executor)
 
 
 def _translate_error(exc: Exception) -> HTTPException:
@@ -406,283 +346,4 @@ def project_items_reorder(
                 "items": [_item_dto(item, position=index) for index, item in enumerate(items)]
             }
         except (ResearchNotFoundError, ResearchConflictError, ValueError) as exc:
-            raise _translate_error(exc) from exc
-
-
-@router.get("/{project_id}/coverage")
-def project_coverage(project_id: str, response: Response, user: CurrentUser) -> dict[str, Any]:
-    _no_store(response)
-    with connect() as conn:
-        try:
-            validation = validate_project_inputs(conn, project_id, user.id)
-            coverage = validation["coverage"]
-            ready = bool(coverage.get("ready"))
-            limited = (
-                bool(validation.get("can_generate_limited"))
-                and int(coverage.get("unique_papers", 0)) >= 1
-                and not ready
-            )
-            warnings: list[str] = []
-            if int(coverage.get("stale", 0)):
-                warnings.append("部分资料已更新，需要重新加入或重新分析。")
-            if int(coverage.get("inaccessible", 0)):
-                warnings.append("部分资料当前不可访问，相关事实不会显示。")
-            if limited:
-                warnings.append("当前资料仅支持覆盖有限的研究脉络。")
-            missing: list[str] = []
-            if int(coverage.get("unique_papers", 0)) < 2:
-                missing.append("至少需要两篇当前可访问的不同论文")
-            if int(coverage.get("valid_citations", 0)) < 1:
-                missing.append("至少需要一条当前有效的引用证据")
-            project = get_project(conn, project_id, user.id, include_items=False)
-            return {
-                "status": "ready" if ready else "limited" if limited else "blocked",
-                "total_items": int(coverage.get("total", 0)),
-                "current_items": int(coverage.get("valid", 0)),
-                "stale_items": int(coverage.get("stale", 0)),
-                "inaccessible_items": int(coverage.get("inaccessible", 0)),
-                "paper_count": int(coverage.get("unique_papers", coverage.get("papers", 0))),
-                "report_count": int(coverage.get("reports", 0)),
-                "valid_citation_count": int(coverage.get("valid_citations", 0)),
-                "missing_inputs": missing,
-                "warnings": warnings,
-                "can_analyze": ready or limited,
-                "updated_at": str(project["updated_at"]),
-            }
-        except ResearchNotFoundError as exc:
-            raise _translate_error(exc) from exc
-
-
-@router.post("/{project_id}/analysis", status_code=status.HTTP_202_ACCEPTED)
-def project_analysis_start(
-    project_id: str,
-    request: Request,
-    user: CurrentUser,
-) -> dict[str, Any]:
-    with connect() as conn:
-        try:
-            run = create_project_analysis_run(conn, project_id, user.id)
-        except (ResearchNotFoundError, ResearchConflictError) as exc:
-            raise _translate_error(exc) from exc
-    _executor(request).wake()
-    return {"project_id": project_id, "run": run, "tool_summaries": []}
-
-
-@router.get("/{project_id}/analysis")
-def project_analysis_get(
-    project_id: str,
-    response: Response,
-    user: CurrentUser,
-) -> dict[str, Any]:
-    _no_store(response)
-    with connect() as conn:
-        try:
-            run = get_latest_project_analysis(conn, project_id, user.id)
-        except ResearchNotFoundError as exc:
-            raise _translate_error(exc) from exc
-    return {"project_id": project_id, "run": run, "tool_summaries": []}
-
-
-@router.post("/{project_id}/analysis/{action}")
-def project_analysis_control(
-    project_id: str,
-    action: Literal["pause", "resume", "cancel", "retry"],
-    request: Request,
-    user: CurrentUser,
-) -> dict[str, Any]:
-    with connect() as conn:
-        try:
-            current = get_latest_project_analysis(conn, project_id, user.id)
-            if current is None:
-                raise ResearchNotFoundError("project analysis run not found")
-            run_id = str(current["id"])
-            if action in {"pause", "cancel"}:
-                run = request_action(conn, run_id, user.id, action)
-            elif action == "resume":
-                run = resume_run(conn, run_id, user.id)
-            else:
-                run = retry_run(conn, run_id, user.id)
-        except (ResearchNotFoundError, ResearchConflictError) as exc:
-            raise _translate_error(exc) from exc
-    _executor(request).wake()
-    return {"project_id": project_id, "run": run, "tool_summaries": []}
-
-
-def _artifact_type(view: str) -> str:
-    try:
-        return VIEW_TYPES[view]
-    except KeyError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail="Research object not found",
-            headers={"Cache-Control": PRIVATE_NO_STORE},
-        ) from exc
-
-
-@router.get("/{project_id}/artifacts/{view}/versions")
-def project_artifact_versions(
-    project_id: str,
-    view: str,
-    response: Response,
-    user: CurrentUser,
-) -> dict[str, Any]:
-    _no_store(response)
-    with connect() as conn:
-        try:
-            items = list_project_artifacts(
-                conn,
-                project_id,
-                user.id,
-                artifact_type=_artifact_type(view),
-            )
-            return {
-                "items": [
-                    _artifact_dto(item)
-                    for item in items
-                ]
-            }
-        except ResearchNotFoundError as exc:
-            raise _translate_error(exc) from exc
-
-
-@router.get("/{project_id}/artifacts/{view}")
-def project_artifact_view(
-    project_id: str,
-    view: str,
-    response: Response,
-    user: CurrentUser,
-    version: int | None = Query(default=None, ge=1),
-) -> dict[str, Any]:
-    _no_store(response)
-    artifact_type = _artifact_type(view)
-    with connect() as conn:
-        try:
-            items = list_project_artifacts(
-                conn,
-                project_id,
-                user.id,
-                artifact_type=artifact_type,
-            )
-        except ResearchNotFoundError as exc:
-            raise _translate_error(exc) from exc
-    if not items:
-        raise HTTPException(
-            status_code=404,
-            detail="Research object not found",
-            headers={"Cache-Control": PRIVATE_NO_STORE},
-        )
-    selected: dict[str, Any] | None
-    if version is None:
-        selected = max(items, key=lambda item: int(item["version"]))
-    else:
-        selected = next((item for item in items if int(item["version"]) == version), None)
-    if selected is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Research object not found",
-            headers={"Cache-Control": PRIVATE_NO_STORE},
-        )
-    return _artifact_dto(selected)
-
-
-@router.get("/{project_id}/entities/{entity_kind}/{entity_id}/evidence")
-def project_graph_entity_evidence(
-    project_id: str,
-    entity_kind: Literal["cluster", "timeline_event", "node", "edge"],
-    entity_id: str,
-    response: Response,
-    user: CurrentUser,
-    artifact_version: int | None = Query(default=None, ge=1),
-) -> dict[str, Any]:
-    _no_store(response)
-    with connect() as conn:
-        try:
-            artifact_type = {
-                "cluster": "topic_clusters",
-                "timeline_event": "research_timeline",
-                "node": "research_graph",
-                "edge": "research_graph",
-            }[entity_kind]
-            artifacts = list_project_artifacts(conn, project_id, user.id, artifact_type=artifact_type)
-            artifact = next(
-                (
-                    item for item in artifacts
-                    if artifact_version is None and item.get("is_current")
-                    or artifact_version is not None and int(item["version"]) == artifact_version
-                ),
-                None,
-            )
-            if artifact is None or artifact.get("dependency_status") != "current":
-                raise ResearchNotFoundError("research landscape entity not found")
-            content = artifact.get("content")
-            if not isinstance(content, dict):
-                raise ResearchNotFoundError("research landscape entity not found")
-            selected: Any = None
-            citation_keys: list[str] = []
-            if entity_kind in {"node", "edge"}:
-                graph = ResearchGraph.model_validate(content)
-                entities: list[ResearchGraphNode | ResearchGraphEdge] = (
-                    list(graph.nodes) if entity_kind == "node" else list(graph.edges)
-                )
-                selected = next(
-                    (
-                        item for item in entities
-                        if (item.node_id if isinstance(item, ResearchGraphNode) else item.edge_id) == entity_id
-                    ),
-                    None,
-                )
-                citation_keys = [] if isinstance(selected, ResearchGraphNode) else list(selected.citation_keys if selected else [])
-            elif entity_kind == "cluster":
-                selected = next(
-                    (item for item in content.get("clusters", []) if isinstance(item, dict) and item.get("cluster_id") == entity_id),
-                    None,
-                )
-                citation_keys = list(selected.get("citation_keys", [])) if selected else []
-            else:
-                selected = next(
-                    (item for item in content.get("events", []) if isinstance(item, dict) and item.get("event_id") == entity_id),
-                    None,
-                )
-                citation_keys = list(selected.get("citation_keys", [])) if selected else []
-            if selected is None:
-                raise ResearchNotFoundError("research landscape entity not found")
-            refs = list_project_citation_refs(conn, project_id, str(artifact["run_id"]), user.id)
-            refs_by_key = {
-                str(ref["citation_key"]): ref
-                for ref in refs
-                if ref.get("status") == "valid" and ref.get("citation_key")
-            }
-            evidence = []
-            for key in citation_keys:
-                ref = refs_by_key.get(key)
-                if ref is None:
-                    raise ResearchNotFoundError("project citation reference not found")
-                raw = get_project_citation_evidence(
-                    conn,
-                    project_id,
-                    str(artifact["run_id"]),
-                    str(ref["id"]),
-                    user.id,
-                )
-                evidence.append(
-                    {
-                        "citation_id": str(ref["id"]),
-                        "citation_label": key,
-                        "status": raw.get("status", "stale"),
-                        "paper_id": raw.get("paper_id"),
-                        "paper_title": raw.get("paper_title"),
-                        "heading": raw.get("heading"),
-                        "excerpt": raw.get("excerpt"),
-                        "chunk_id": raw.get("chunk_id"),
-                        "char_start": raw.get("char_start"),
-                        "char_end": raw.get("char_end"),
-                    }
-                )
-            return {
-                "entity_id": entity_id,
-                "entity_kind": entity_kind,
-                "dependency_status": "current",
-                "citations": evidence,
-            }
-        except (ResearchNotFoundError, ResearchConflictError) as exc:
             raise _translate_error(exc) from exc

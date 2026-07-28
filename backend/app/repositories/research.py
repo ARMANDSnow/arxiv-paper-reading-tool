@@ -551,13 +551,7 @@ def resolve_decision(
         normalized_option = cast(dict[str, Any], selected_option)
         decision_action = "resume"
         selected_action = str(normalized_option.get("action", ""))
-        if selected_action.startswith("project_"):
-            from .projects import apply_project_coverage_decision
-
-            decision_action = apply_project_coverage_decision(
-                conn, decision_row=row, option=normalized_option
-            )
-        elif selected_action.startswith("coverage_"):
+        if selected_action.startswith("coverage_"):
             from .research_data import apply_coverage_decision
 
             decision_action = apply_coverage_decision(conn, decision_row=row, option=normalized_option)
