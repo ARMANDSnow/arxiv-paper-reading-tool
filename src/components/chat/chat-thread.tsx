@@ -28,7 +28,7 @@ import {
   Wrench,
   X,
 } from "lucide-react"
-import { createContext, type FormEvent, useContext, useMemo, useRef, useState } from "react"
+import { createContext, useContext, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { API_BASE, fetchChatMessages, updateChatThreadHead } from "@/api"
 import { Button } from "@/components/ui/button"
@@ -210,59 +210,6 @@ function UserMessage() {
   )
 }
 
-function ForkAction() {
-  const aui = useAui()
-  const messageId = useAuiState((state) => state.message.id)
-  const [open, setOpen] = useState(false)
-  const [text, setText] = useState("")
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    const content = text.trim()
-    if (!content) return
-    aui.thread().append({
-      parentId: messageId,
-      role: "user",
-      content: [{ type: "text", text: content }],
-      startRun: true,
-    })
-    setText("")
-    setOpen(false)
-  }
-
-  if (open) {
-    return (
-      <form className="mt-2 grid w-full gap-2 rounded-xl border bg-background p-3" onSubmit={submit}>
-        <label className="text-xs font-medium text-muted-foreground" htmlFor={`fork-${messageId}`}>从这条回答继续新的方向</label>
-        <textarea
-          id={`fork-${messageId}`}
-          autoFocus
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          className="min-h-20 resize-y bg-transparent text-sm leading-6 outline-none"
-          placeholder="输入新分支中的下一条问题…"
-        />
-        <div className="flex justify-end gap-2">
-          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setOpen(false)}><X className="size-4" />取消</Button>
-          <Button type="submit" size="sm" className="max-md:min-h-11" disabled={!text.trim()}><GitFork className="size-4" />创建分支</Button>
-        </div>
-      </form>
-    )
-  }
-
-  return (
-    <button
-      type="button"
-      className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground max-md:min-h-11"
-      onClick={() => setOpen(true)}
-      title="从这里分叉"
-    >
-      <GitFork className="size-3.5" />
-      分叉
-    </button>
-  )
-}
-
 function toolResultSummary(toolName: string, result: unknown, isError?: boolean): string {
   if (result === undefined) return "正在执行"
   if (!result || typeof result !== "object") return isError ? "工具执行失败" : "工具已完成"
@@ -293,9 +240,13 @@ function contextToolLabel(toolName: string): string {
 }
 
 function ContextTrace() {
-  const calls = useAuiState((state) => state.message.content
-    .filter((part): part is ChatToolCallPart => part.type === "tool-call")
-    .filter((part) => contextLevel(part.toolName) !== null && part.result !== undefined))
+  const content = useAuiState((state) => state.message.content)
+  const calls = useMemo(
+    () => content
+      .filter((part): part is ChatToolCallPart => part.type === "tool-call")
+      .filter((part) => contextLevel(part.toolName) !== null && part.result !== undefined),
+    [content],
+  )
   if (!calls.length) return null
   return (
     <details className="mt-3 rounded-lg border bg-muted/35 px-3 py-2 text-xs">
@@ -351,7 +302,6 @@ function AssistantMessage() {
           <span className="text-destructive">生成失败，请检查模型配置或稍后重试。</span>
         </MessagePrimitive.Error>
         <ContextTrace />
-        <ForkAction />
       </div>
       <div className="flex items-center gap-1">
         <BranchPicker />

@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Brain } from "lucide-react"
+import { useNavigate } from "react-router"
 import { login, register } from "@/api"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -12,6 +13,7 @@ type Mode = "login" | "register"
 
 export function AuthPage() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [mode, setMode] = useState<Mode>("login")
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
@@ -30,6 +32,7 @@ export function AuthPage() {
         predicate: (query) => query.queryKey[0] !== queryKeys.currentUser[0],
       })
       queryClient.setQueryData(queryKeys.currentUser, user)
+      navigate("/papers", { replace: true })
     } catch {
       setError(mode === "login" ? "用户名或密码错误。" : "注册失败，请检查用户名是否已存在。")
     } finally {

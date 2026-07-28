@@ -30,7 +30,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
   useAddNoteMutation,
-  useBuildPaperContextIndexMutation,
   useFavoriteMutation,
   useGeneratePaperSummaryMutation,
   usePaperContextIndexQuery,
@@ -57,7 +56,6 @@ export function PaperDetailPage() {
   const sectionsQuery = usePaperSectionsQuery(id, paperQuery.data?.preparation.status === "ready")
   const paperIndexQuery = usePaperContextIndexQuery(id, paperQuery.data?.preparation.status === "ready")
   const favoriteMutation = useFavoriteMutation()
-  const buildPaperIndexMutation = useBuildPaperContextIndexMutation(id)
   const parseMutation = useParsePaperDocumentMutation()
   const summaryMutation = useGeneratePaperSummaryMutation()
   const addNoteMutation = useAddNoteMutation()
@@ -123,15 +121,6 @@ export function PaperDetailPage() {
     }
   }
 
-  const onBuildPaperIndex = async () => {
-    try {
-      await buildPaperIndexMutation.mutateAsync()
-      toast.success("L2 论文索引已构建")
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "论文索引构建失败")
-    }
-  }
-
   const onSubmitNote = async (event: FormEvent) => {
     event.preventDefault()
     if (!note.trim()) return
@@ -181,41 +170,11 @@ export function PaperDetailPage() {
             <Button className="min-h-11" onClick={onSummary} disabled={busy || !documentReady}>
               {summaryMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}{currentSummary ? "重新生成概要" : "生成概要"}
             </Button>
-            <Button variant={paperIndex?.status === "completed" ? "outline" : "secondary"} className="min-h-11" onClick={onBuildPaperIndex} disabled={busy || !documentReady || buildPaperIndexMutation.isPending}>
-              {buildPaperIndexMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <FileText className="size-4" />}
-              {paperIndex?.status === "completed" ? "重建 L2 索引" : "构建 L2 索引"}
-            </Button>
             {paper.pdf.download_url ? <Button asChild variant="outline" size="icon" className="size-11"><a href={paper.pdf.download_url} aria-label="下载 PDF"><Download className="size-4" /></a></Button> : null}
             {paper.source_url ? <Button asChild variant="outline" size="icon" className="size-11"><a href={paper.source_url} target="_blank" rel="noreferrer" aria-label="来源页面"><ExternalLink className="size-4" /></a></Button> : null}
           </div>
         </CardContent>
       </Card>
-
-      {documentReady ? (
-        <Card>
-          <CardContent className="grid gap-2 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="font-semibold">分级上下文索引</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {paperIndex?.status === "completed"
-                    ? `L2 已验证：${paperIndex.evidence_count ?? 0} 条索引条目，可在 Chat 中按需定位到 L3 原文章节。`
-                    : paperIndex?.status === "stale"
-                      ? "L2 索引已过期，请重建后再用于分级上下文。"
-                      : "尚未构建 L2 论文索引。构建后会生成可读的 *.index.md 及其章节证据侧车。"}
-                </p>
-              </div>
-              {paperIndex?.status === "completed" ? <Badge variant="secondary" className="rounded-full">L2 ready</Badge> : <Badge variant="outline" className="rounded-full">{paperIndex?.status ?? "not ready"}</Badge>}
-            </div>
-            {paperIndex?.index_markdown ? (
-              <details className="text-sm">
-                <summary className="cursor-pointer select-none text-muted-foreground">查看 {paper.title}.index.md</summary>
-                <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 text-xs leading-5">{paperIndex.index_markdown}</pre>
-              </details>
-            ) : null}
-          </CardContent>
-        </Card>
-      ) : null}
 
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>所属研究项目：</span>{projectBacklinks.isLoading ? <span>正在读取…</span> : (projectBacklinks.data ?? []).length ? projectBacklinks.data?.map((item) => <Button key={item.project_id} asChild variant="link" className="h-auto min-h-11 px-1"><Link to={`/library/projects/${item.project_id}`}>{item.project_title}</Link></Button>) : <span>尚未加入</span>}</div>
 
