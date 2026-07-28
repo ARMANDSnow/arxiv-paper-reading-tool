@@ -8,6 +8,7 @@ from uuid import uuid4
 from ..config import get_settings
 from ..repositories.uploads import paper_is_accessible
 from ..repositories.workspaces import workspace_context
+from .context_indexes import workspace_contains_accessible_paper
 from .agent_runtime import run_agent
 from .agent_tools import AgentToolContext, build_agent_tool_registry, skill_catalog
 from .chat_parts import decode_parts, encode_parts, text_parts, tool_call_part
@@ -17,11 +18,6 @@ from .llm import LLMClient, LLMConfigurationError
 
 DEFAULT_THREAD_TITLE = "\u65b0\u5bf9\u8bdd"
 
-
-SYSTEM_PROMPT = """你是单篇科研论文阅读助手。下面会提供论文的完整解析正文。
-只能依据论文正文和当前对话回答；如果论文没有提供所需信息，应明确说明。
-回答使用中文，涉及实验结果或关键结论时标注对应章节或页码（如果正文中可识别）。
-不要声称使用了外部搜索、知识库或未提供的论文。"""
 
 GENERAL_SYSTEM_PROMPT = """You are a rigorous, clear research assistant.
 Use only information supplied in the conversation and your own background knowledge.
@@ -33,6 +29,82 @@ DEEP_RESEARCH_PROMPT = """This conversation uses the general Agent Runtime for p
 Choose each next action from the current messages; there is no fixed workflow or required stage order.
 Use only the tools supplied in this model call. A tool error or empty result is an observation, not permission to invent evidence.
 Load a skill only when its specialized instructions are useful. Do not expose hidden chain-of-thought."""
+
+
+TIERED_PAPER_SYSTEM_PROMPT = """You are a rigorous paper-reading assistant.
+The paper's full text is never placed into the initial model context. First use read_paper_index (L2) to load the verified readable paper index. Only when the answer needs exact wording, method details, metrics, or results, use read_paper_section (L3) for one complete original Markdown section.
+Do not claim to have read the full paper or used a tool unless that actually happened. Answer in Chinese by default and identify relevant section IDs when relying on original text."""
+
+TIERED_WORKSPACE_PROMPT = """This conversation is bound to a Workspace with persistent tiered context.
+For questions about Workspace papers, first call read_workspace_index (L1). Then call read_paper_index (L2) for the selected paper, and only then call read_paper_section (L3) if original wording, method details, metrics, or results need verification.
+If an index reports not_ready or stale, state that the verified index is unavailable. Do not invent evidence or skip a tier."""
+
+
+def _build_tiered_model_messages(
+    conn: sqlite3.Connection,
+    run: dict[str, Any],
+) -> list[dict[str, Any]]:
+    settings = get_settings()
+    lineage = _lineage(conn, run["thread_id"], run["input_message_id"])
+    current = lineage[-1]
+    agent_mode = str(run.get("agent_mode") or "normal")
+
+    if run["paper_id"] is None:
+        system_prompt = GENERAL_SYSTEM_PROMPT
+        if agent_mode == "deep_research":
+            system_prompt += (
+                "\n\n"
+                + DEEP_RESEARCH_PROMPT
+                + "\nAvailable skills (load on demand): "
+                + json.dumps(skill_catalog(), ensure_ascii=False, separators=(",", ":"))
+            )
+        if run.get("workspace_id"):
+            system_prompt += "\n\n" + TIERED_WORKSPACE_PROMPT
+        immutable_tokens = (
+            estimate_tokens(system_prompt)
+            + estimate_tokens(str(current["content"]))
+            + settings.llm_max_output_tokens
+            + 512
+        )
+        if immutable_tokens >= settings.llm_context_window:
+            raise ValueError(
+                f"message exceeds model context: required={immutable_tokens}, context={settings.llm_context_window}"
+            )
+        history_budget = min(
+            int(run["message_token_limit"]),
+            settings.llm_context_window - immutable_tokens,
+        )
+        selected = _select_history(lineage[:-1], history_budget)
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        messages.extend(_provider_history(selected))
+        messages.append({"role": "user", "content": current["content"]})
+        return messages
+
+    document = conn.execute(
+        "SELECT status FROM paper_documents WHERE paper_id = ?",
+        (run["paper_id"],),
+    ).fetchone()
+    if document is None or document["status"] != "completed":
+        raise ValueError("paper document is not parsed")
+    immutable_tokens = (
+        estimate_tokens(TIERED_PAPER_SYSTEM_PROMPT)
+        + estimate_tokens(str(current["content"]))
+        + settings.llm_max_output_tokens
+        + 512
+    )
+    if immutable_tokens >= settings.llm_context_window:
+        raise ValueError(
+            f"paper chat prompt exceeds model context: context={settings.llm_context_window}"
+        )
+    history_budget = min(
+        int(run["message_token_limit"]),
+        settings.llm_context_window - immutable_tokens,
+    )
+    selected = _select_history(lineage[:-1], history_budget)
+    messages = [{"role": "system", "content": TIERED_PAPER_SYSTEM_PROMPT}]
+    messages.extend(_provider_history(selected))
+    messages.append({"role": "user", "content": current["content"]})
+    return messages
 
 
 def _message_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -49,12 +121,16 @@ def create_thread(
     title: str = DEFAULT_THREAD_TITLE,
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
-    if paper_id is not None and workspace_id is not None:
-        raise ValueError("paper chat cannot bind a workspace")
     if paper_id is not None and not paper_is_accessible(conn, paper_id, user_id):
         raise ValueError("paper not found")
+    if paper_id is not None and workspace_id is None:
+        raise ValueError("paper chat requires a workspace")
     if workspace_id is not None:
         workspace_context(conn, workspace_id, user_id)
+    if paper_id is not None and not workspace_contains_accessible_paper(
+        conn, workspace_id or "", user_id, paper_id
+    ):
+        raise ValueError("paper_not_in_context_scope")
     thread_id = f"thread_{uuid4().hex}"
     history_token_budget = get_settings().chat_history_token_budget
     conn.execute(
@@ -151,12 +227,16 @@ def update_thread_workspace(
     thread = get_thread(conn, thread_id, user_id)
     if thread is None:
         raise ValueError("thread not found")
-    if thread["paper_id"] is not None:
-        raise ValueError("paper chat cannot bind a workspace")
     if conn.execute("SELECT 1 FROM chat_messages WHERE thread_id = ? LIMIT 1", (thread_id,)).fetchone():
         raise ValueError("workspace is locked after the first message")
+    if thread["paper_id"] is not None and workspace_id is None:
+        raise ValueError("paper chat requires a workspace")
     if workspace_id is not None:
         workspace_context(conn, workspace_id, user_id)
+    if thread["paper_id"] is not None and not workspace_contains_accessible_paper(
+        conn, workspace_id or "", user_id, int(thread["paper_id"])
+    ):
+        raise ValueError("paper_not_in_context_scope")
     conn.execute(
         "UPDATE chat_threads SET workspace_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (workspace_id, thread_id),
@@ -433,98 +513,7 @@ def _provider_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def build_model_messages(conn: sqlite3.Connection, run: dict[str, Any]) -> list[dict[str, Any]]:
-    settings = get_settings()
-    lineage = _lineage(conn, run["thread_id"], run["input_message_id"])
-    current = lineage[-1]
-    agent_mode = str(run.get("agent_mode") or "normal")
-
-    if run["paper_id"] is None:
-        system_prompt = GENERAL_SYSTEM_PROMPT
-        if agent_mode == "deep_research":
-            system_prompt += (
-                "\n\n"
-                + DEEP_RESEARCH_PROMPT
-                + "\nAvailable skills (load on demand): "
-                + json.dumps(skill_catalog(), ensure_ascii=False, separators=(",", ":"))
-            )
-        if run.get("workspace_id"):
-            context = workspace_context(conn, str(run["workspace_id"]), int(run["user_id"]))
-            item_lines = []
-            for item in context.get("items", [])[:40]:
-                title = str(item.get("title") or "Untitled item").strip()
-                abstract = str(item.get("abstract") or "").strip()
-                item_lines.append(f"- {title}" + (f": {abstract[:600]}" if abstract else ""))
-            source_label = "research project" if context.get("project_id") else "library folder"
-            system_prompt += (
-                f"\n\nWorkspace context is available in this conversation.\n"
-                f"Workspace name: {context['title']}\n"
-                f"Bound source type: {source_label}\n"
-                + (
-                    f"Workspace description: {context['description']}\n"
-                    if context.get("description")
-                    else ""
-                )
-                + (
-                    "Use search_paper_from_workspace for scoped discovery. The tool is strictly limited to this Workspace; do not infer that global local papers are in scope."
-                    if agent_mode == "deep_research"
-                    else "The item list below was supplied by the application. You may use it, but do not claim filesystem, database, network, or tool access. Do not say that the Workspace lacks content merely because its optional description is empty. Answer from the listed items and conversation; distinguish supplied evidence from your own background knowledge.\n"
-                    + ("\n".join(item_lines) if item_lines else "No Workspace items were supplied for this turn.")
-                )
-            )
-
-        immutable_tokens = (
-            estimate_tokens(system_prompt)
-            + estimate_tokens(current["content"])
-            + settings.llm_max_output_tokens
-            + 512
-        )
-        if immutable_tokens >= settings.llm_context_window:
-            raise ValueError(
-                f"message exceeds model context: required={immutable_tokens}, context={settings.llm_context_window}"
-            )
-        history_budget = min(run["message_token_limit"], settings.llm_context_window - immutable_tokens)
-        selected = _select_history(lineage[:-1], history_budget)
-        model_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        model_messages.extend(_provider_history(selected))
-        model_messages.append({"role": "user", "content": current["content"]})
-        return model_messages
-
-    document = conn.execute(
-        """
-        SELECT content_markdown, token_count, status FROM paper_documents WHERE paper_id = ?
-        """,
-        (run["paper_id"],),
-    ).fetchone()
-    if document is None or document["status"] != "completed" or not document["content_markdown"]:
-        raise ValueError("paper document is not parsed")
-
-    immutable_tokens = (
-        estimate_tokens(SYSTEM_PROMPT)
-        + int(document["token_count"])
-        + estimate_tokens(current["content"])
-        + settings.llm_max_output_tokens
-        + 1024
-    )
-    if immutable_tokens >= settings.llm_context_window:
-        raise ValueError(
-            f"paper exceeds model context: paper={document['token_count']}, context={settings.llm_context_window}"
-        )
-    history_budget = min(run["message_token_limit"], settings.llm_context_window - immutable_tokens)
-    selected = _select_history(lineage[:-1], history_budget)
-
-    paper_prompt = (
-        "以下是当前论文的完整解析正文。正文开始：\n\n"
-        + document["content_markdown"]
-        + "\n\n正文结束。"
-    )
-    model_messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": paper_prompt},
-        {"role": "assistant", "content": "已读取论文完整正文，请继续提问。"},
-    ]
-    model_messages.extend(_provider_history(selected))
-    model_messages.append({"role": "user", "content": current["content"]})
-    return model_messages
+    return _build_tiered_model_messages(conn, run)
 
 
 def _select_history(messages: list[dict[str, Any]], token_budget: int) -> list[dict[str, Any]]:

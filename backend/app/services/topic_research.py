@@ -59,12 +59,12 @@ from .research_contracts import (
 )
 from .research_tools import (
     ArxivSearchOutput,
-    ChunkSearchOutput,
     FetchDocumentOutput,
     ImportPapersOutput,
     LocalSearchOutput,
-    OpenEvidenceOutput,
+    OpenSectionEvidenceOutput,
     ParseDocumentOutput,
+    SectionCatalogOutput,
     ToolContext,
     ToolRegistry,
     build_research_tool_registry,
@@ -173,7 +173,7 @@ class TopicResearchPipeline:
                 "dedup_import": ("merge_and_import_candidates", ("tool.deduplicated_import",)),
                 "screening": ("screen_candidate_papers", ("llm.screen_candidates",)),
                 "fulltext_acquisition": ("acquire_fulltext", ("tool.fetch_document", "tool.parse_document")),
-                "reading": ("read_supporting_evidence", ("tool.chunk_search", "tool.open_evidence")),
+                "reading": ("read_supporting_evidence", ("tool.list_paper_sections", "tool.open_section_evidence")),
                 "extraction": ("extract_paper_briefs", ("llm.extract_paper_brief",)),
                 "finalize_dataset": ("finalize_research_dataset", ()),
             }
@@ -272,9 +272,18 @@ class TopicResearchPipeline:
                 reasoning = "Research framing artifacts already exist; continue with the requested manager step."
         elif agent_tag == "collection_agent":
             local_candidates = observation.artifact_counts.get("candidate_papers", 0)
-            selected_papers = observation.paper_stage_counts.get("selected", 0)
-            fulltext_ready = observation.paper_stage_counts.get("fulltext_ready", 0)
-            read_papers = observation.paper_stage_counts.get("read", 0)
+            selected_papers = sum(
+                observation.paper_stage_counts.get(stage, 0)
+                for stage in ("selected", "fulltext_ready", "read", "extracted")
+            )
+            fulltext_ready = sum(
+                observation.paper_stage_counts.get(stage, 0)
+                for stage in ("fulltext_ready", "read", "extracted")
+            )
+            read_papers = sum(
+                observation.paper_stage_counts.get(stage, 0)
+                for stage in ("read", "extracted")
+            )
             extracted = observation.artifact_counts.get("paper_brief", 0)
             if requested_step_key == "arxiv_search" and local_candidates < 1:
                 selected_step_key = "local_search"
@@ -903,25 +912,30 @@ class TopicResearchPipeline:
         brief = ResearchBrief.model_validate(
             self._latest_artifact(context.run_id, context.user_id, "research_brief")["content"]
         )
-        query = self.evidence_query_builder.evidence_query(brief)
         summaries: list[ToolCallSummary] = []
         read_count = 0
         for paper in list_run_papers_for_context(context):
             if paper["stage"] not in {"fulltext_ready", "read"}:
                 continue
-            search_raw, search_summary = self.tools.invoke(
-                "chunk_search",
-                {"query": query, "paper_ids": [paper["paper_id"]], "limit": 4},
+            catalog_raw, catalog_summary = self.tools.invoke(
+                "list_paper_sections",
+                {"paper_ids": [paper["paper_id"]], "limit_per_paper": 4},
                 context,
             )
-            search = ChunkSearchOutput.model_validate(search_raw)
-            if not search.items:
-                raise ResearchStepError("paper_evidence_missing", "已解析论文没有匹配的正文证据。")
-            refs: list[dict[str, Any]] = []
-            for item in search.items[:2]:
-                opened_raw, opened_summary = self.tools.invoke("open_evidence", {"ref_id": item.ref_id, "max_chars": 800}, context)
-                opened = OpenEvidenceOutput.model_validate(opened_raw)
-                refs.append(opened.evidence.model_dump(mode="json"))
+            catalog = SectionCatalogOutput.model_validate(catalog_raw)
+            if not catalog.items:
+                raise ResearchStepError("paper_evidence_missing", "已解析论文没有可读取的章节。")
+            for item in catalog.items[:2]:
+                opened_raw, opened_summary = self.tools.invoke(
+                    "open_section_evidence",
+                    {
+                        "paper_id": item.paper_id,
+                        "section_id": item.section_id,
+                        "quote": item.preview,
+                    },
+                    context,
+                )
+                opened = OpenSectionEvidenceOutput.model_validate(opened_raw)
                 summaries.append(opened_summary)
             read_count += 1
             with connect() as conn:
@@ -935,7 +949,7 @@ class TopicResearchPipeline:
                     stage="read",
                     source_hash=str(paper["source_hash"]),
                 )
-            summaries.append(search_summary)
+            summaries.append(catalog_summary)
         if read_count < 1:
             warning = "没有读到可追溯正文证据，代理结束后续阅读卡与综合步骤。"
             return {
@@ -951,7 +965,6 @@ class TopicResearchPipeline:
         brief = ResearchBrief.model_validate(
             self._latest_artifact(context.run_id, context.user_id, "research_brief")["content"]
         )
-        query = self.evidence_query_builder.evidence_query(brief)
         summaries: list[ToolCallSummary] = []
         artifact_ids: list[str] = []
         extracted_ids: list[int] = []
@@ -977,16 +990,24 @@ class TopicResearchPipeline:
                 artifact_ids.append(str(checkpoint["id"]))
                 extracted_ids.append(paper_id)
                 continue
-            search_raw, search_summary = self.tools.invoke(
-                "chunk_search",
-                {"query": query, "paper_ids": [paper_id], "limit": 6},
+            catalog_raw, catalog_summary = self.tools.invoke(
+                "list_paper_sections",
+                {"paper_ids": [paper_id], "limit_per_paper": 6},
                 context,
             )
-            search = ChunkSearchOutput.model_validate(search_raw)
+            catalog = SectionCatalogOutput.model_validate(catalog_raw)
             opened_items: list[dict[str, Any]] = []
-            for item in search.items[:3]:
-                opened_raw, opened_summary = self.tools.invoke("open_evidence", {"ref_id": item.ref_id, "max_chars": 2_000}, context)
-                opened = OpenEvidenceOutput.model_validate(opened_raw)
+            for item in catalog.items[:3]:
+                opened_raw, opened_summary = self.tools.invoke(
+                    "open_section_evidence",
+                    {
+                        "paper_id": item.paper_id,
+                        "section_id": item.section_id,
+                        "quote": item.preview,
+                    },
+                    context,
+                )
+                opened = OpenSectionEvidenceOutput.model_validate(opened_raw)
                 opened_items.append(opened.model_dump(mode="json"))
                 summaries.append(opened_summary)
             if not opened_items:
@@ -1031,7 +1052,7 @@ class TopicResearchPipeline:
                 )
             artifact_ids.append(str(artifact["id"]))
             extracted_ids.append(paper_id)
-            summaries.append(search_summary)
+            summaries.append(catalog_summary)
         result = ExtractionResult(paper_brief_artifact_ids=artifact_ids, extracted_paper_ids=extracted_ids)
         result_key = f"{step['idempotency_key']}:extraction_result"
         with connect() as conn:
@@ -1106,11 +1127,18 @@ class TopicResearchPipeline:
         with connect() as conn:
             evidence = list_current_evidence(conn, context.run_id, context.user_id)
         current = [item for item in evidence if item["status"] == "valid" and str(item["id"]) in requested]
-        current.sort(key=lambda item: (int(item["paper_id"]), int(item["chunk_id"]), str(item["id"])))
+        current.sort(
+            key=lambda item: (
+                int(item["paper_id"]),
+                str(item["section_id"]),
+                int(item["quote_start"]),
+                str(item["id"]),
+            )
+        )
         return [
             {
                 "citation_key": f"C{index}", "evidence_id": str(item["id"]),
-                "paper_id": int(item["paper_id"]), "heading": str(item["heading"]),
+                "paper_id": int(item["paper_id"]), "section_id": str(item["section_id"]),
                 "source_hash": str(item["source_hash"]),
             }
             for index, item in enumerate(current, start=1)

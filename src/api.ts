@@ -1,10 +1,10 @@
 import type {
   ChatMessageRepository, ChatThread, FolderRecommendation,
-  GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperChunk, PaperProcessingEnqueueResult,
+  GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperContextIndex, PaperProcessingEnqueueResult, PaperSection,
   PaperDocument, PaperSummary, QaResponse, ResearchArtifact,
   ResearchCitation, ResearchProject, ResearchProjectBacklink,
   ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem, ResearchRun,
-  ResearchRunPaper, Stats, Subscription, User, WikiSearchResult, Workspace,
+  ResearchRunPaper, Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceContextIndex,
 } from "./types";
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -225,9 +225,17 @@ export async function fetchPaperDetail(id: number): Promise<Paper> {
   return request<Paper>(`/api/papers/${id}`);
 }
 
-export async function fetchPaperChunks(id: number): Promise<PaperChunk[]> {
-  const data = await request<{ items: PaperChunk[] }>(`/api/papers/${id}/chunks?limit=200`)
+export async function fetchPaperSections(id: number): Promise<PaperSection[]> {
+  const data = await request<{ items: PaperSection[] }>(`/api/papers/${id}/sections`)
   return data.items
+}
+
+export async function fetchPaperContextIndex(id: number): Promise<PaperContextIndex> {
+  return request<PaperContextIndex>(`/api/papers/${id}/context-index`)
+}
+
+export async function buildPaperContextIndex(id: number): Promise<PaperContextIndex> {
+  return request<PaperContextIndex>(`/api/papers/${id}/context-index/build`, { method: "POST" })
 }
 
 export async function processPaper(id: number): Promise<Paper> {
@@ -266,6 +274,14 @@ export async function createWorkspace(payload: { title: string; description?: st
 
 export async function fetchWorkspace(workspaceId: string): Promise<Workspace> {
   return request<Workspace>(`/api/workspaces/${workspaceId}`)
+}
+
+export async function fetchWorkspaceContextIndex(workspaceId: string): Promise<WorkspaceContextIndex> {
+  return request<WorkspaceContextIndex>(`/api/workspaces/${workspaceId}/context-index`)
+}
+
+export async function buildWorkspaceContextIndex(workspaceId: string): Promise<WorkspaceContextIndex> {
+  return request<WorkspaceContextIndex>(`/api/workspaces/${workspaceId}/context-index/build`, { method: "POST" })
 }
 
 export async function updateWorkspace(workspaceId: string, payload: { title?: string; description?: string }): Promise<Workspace> {

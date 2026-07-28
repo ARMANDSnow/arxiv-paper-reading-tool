@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 
-from backend.app.database import attach_concepts, replace_paper_chunks, replace_wiki_sections, upsert_paper
+from backend.app.database import (
+    attach_concepts,
+    replace_paper_sections,
+    replace_wiki_sections,
+    upsert_paper,
+)
 from backend.app.models import PaperCandidate, PaperSource
-from backend.app.services.fulltext import chunk_markdown
+from backend.app.services.paper_sections import extract_paper_sections
 
 
 def add_test_paper(
@@ -33,7 +39,7 @@ def add_test_paper(
         ),
     )
     if processed:
-        source_hash = (source_id.replace(".", "") + "0" * 64)[:64]
+        source_hash = hashlib.sha256(source_id.encode("utf-8")).hexdigest()
         paragraph = (
             f"{title} evaluates RAG grounded answers using retrieved paper evidence. "
             "The RAG method retrieves source passages before generation and measures citation accuracy."
@@ -48,7 +54,7 @@ def add_test_paper(
             """,
             (paper_id, source_hash, content),
         )
-        replace_paper_chunks(conn, paper_id, source_hash, chunk_markdown(content))
+        replace_paper_sections(conn, paper_id, extract_paper_sections(content))
         replace_wiki_sections(
             conn,
             paper_id,

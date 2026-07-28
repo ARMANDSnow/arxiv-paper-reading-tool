@@ -12,9 +12,13 @@ from ..models import PaperCandidate
 from ..repositories.papers import get_paper_record, upsert_paper
 from ..repositories.uploads import existing_accessible_paper_ids, paper_is_accessible
 from ..repositories.workspaces import workspace_context
-from .documents import get_paper_document, parse_paper_document
+from ..repositories.paper_sections import get_paper_section, list_paper_sections
+from .context_indexes import (
+    read_paper_context_index,
+    read_workspace_context_index,
+    workspace_contains_accessible_paper,
+)
 from .paper_tools import PaperToolbox
-from .remote_pdf import PaperPdfService
 from .research_contracts import canonical_arxiv_id
 from .sources.arxiv import fetch_arxiv_papers
 
@@ -37,9 +41,14 @@ class PaperReadInput(AgentToolInput):
     paper_ref: str = Field(min_length=3, max_length=160)
 
 
-class CompletePaperReadInput(PaperReadInput):
-    cursor: int = Field(default=0, ge=0)
-    max_chars: int = Field(default=8_000, ge=500, le=12_000)
+class PaperSectionReadInput(PaperReadInput):
+    section_id: str = Field(min_length=1, max_length=160)
+
+
+class WorkspaceIndexReadInput(AgentToolInput):
+    query: str = Field(default="", max_length=500)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=8, ge=1, le=20)
 
 
 class SkillLoadInput(AgentToolInput):
@@ -79,6 +88,8 @@ class AgentToolContext:
     paper_id: int | None = None
     arxiv_candidates: dict[str, PaperCandidate] = field(default_factory=dict)
     loaded_skills: set[str] = field(default_factory=set)
+    loaded_workspace_index: bool = False
+    loaded_paper_indexes: set[int] = field(default_factory=set)
 
 
 InputT = TypeVar("InputT", bound=AgentToolInput)
@@ -251,32 +262,135 @@ def _read_abstract(context: AgentToolContext, payload: PaperReadInput) -> dict[s
     return _paper_result(paper)
 
 
-def _read_complete_paper(context: AgentToolContext, payload: CompletePaperReadInput) -> dict[str, Any]:
-    paper = _resolve_paper(context, payload.paper_ref, persist_arxiv=True)
+def _paper_in_context_scope(context: AgentToolContext, paper_id: int) -> bool:
+    if context.paper_id is not None:
+        return paper_id == context.paper_id
+    if context.workspace_id is None:
+        return True
+    with connect() as conn:
+        return workspace_contains_accessible_paper(
+            conn,
+            context.workspace_id,
+            context.user_id,
+            paper_id,
+        )
+
+
+def _read_workspace_index(
+    context: AgentToolContext,
+    payload: WorkspaceIndexReadInput,
+) -> dict[str, Any]:
+    if context.workspace_id is None:
+        return {"error": "workspace_required"}
+    with connect() as conn:
+        result = read_workspace_context_index(
+            conn,
+            context.workspace_id,
+            context.user_id,
+            query=payload.query,
+            offset=payload.offset,
+            limit=payload.limit,
+        )
+    if result.get("status") == "completed":
+        context.loaded_workspace_index = True
+    return result
+
+
+def _read_paper_index(context: AgentToolContext, payload: PaperReadInput) -> dict[str, Any]:
+    paper = _resolve_paper(context, payload.paper_ref, persist_arxiv=False)
+    if isinstance(paper, PaperCandidate):
+        raise ValueError("paper_index_not_ready")
     paper_id = int(paper.id)
+    if not _paper_in_context_scope(context, paper_id):
+        raise ValueError("paper_not_in_context_scope")
+    if context.workspace_id is not None and not context.loaded_workspace_index:
+        raise ValueError("read_workspace_index_first")
     with connect() as conn:
         if not paper_is_accessible(conn, paper_id, context.user_id):
             raise ValueError("paper_not_found")
-        document = get_paper_document(conn, paper_id)
-        if document is None or document.get("status") != "completed" or not document.get("content_markdown"):
-            PaperPdfService(conn).ensure(paper_id)
-            document = parse_paper_document(conn, paper_id, context.user_id)
-        content = str(document.get("content_markdown") or "")
-    if not content:
+        if context.workspace_id is None:
+            raise ValueError("workspace_required_for_paper_index")
+        result = read_paper_context_index(
+            conn,
+            context.workspace_id,
+            paper_id,
+            context.user_id,
+        )
+    if result.get("status") == "completed":
+        context.loaded_paper_indexes.add(paper_id)
+    return result
+
+
+def _list_paper_sections(context: AgentToolContext, payload: PaperReadInput) -> dict[str, Any]:
+    paper = _resolve_paper(context, payload.paper_ref, persist_arxiv=False)
+    if isinstance(paper, PaperCandidate):
+        raise ValueError("paper_index_not_ready")
+    paper_id = int(paper.id)
+    if not _paper_in_context_scope(context, paper_id):
+        raise ValueError("paper_not_in_context_scope")
+    if context.workspace_id is not None and not context.loaded_workspace_index:
+        raise ValueError("read_workspace_index_first")
+    if paper_id not in context.loaded_paper_indexes:
+        raise ValueError("read_paper_index_first")
+    with connect() as conn:
+        if not paper_is_accessible(conn, paper_id, context.user_id):
+            raise ValueError("paper_not_found")
+        if context.workspace_id is None:
+            raise ValueError("workspace_required_for_paper_index")
+        current_index = read_paper_context_index(
+            conn,
+            context.workspace_id,
+            paper_id,
+            context.user_id,
+        )
+        if current_index.get("status") != "completed":
+            raise ValueError("paper_index_not_ready")
+        sections = list_paper_sections(conn, paper_id)
+    if not sections:
         raise ValueError("paper_content_unavailable")
-    cursor = min(payload.cursor, len(content))
-    end = min(len(content), cursor + payload.max_chars)
-    next_cursor = end if end < len(content) else None
     return {
         "paper_ref": f"paper:{paper_id}",
         "requested_ref": payload.paper_ref,
         "title": paper.title,
-        "content": content[cursor:end],
-        "cursor": cursor,
-        "next_cursor": next_cursor,
-        "total_chars": len(content),
-        "truncated": next_cursor is not None,
-        "source_hash": document.get("source_hash"),
+        "sections": [{"section_id": str(section["section_id"])} for section in sections],
+        "source_hash": current_index["source_hash"],
+    }
+
+
+def _read_paper_section(context: AgentToolContext, payload: PaperSectionReadInput) -> dict[str, Any]:
+    paper = _resolve_paper(context, payload.paper_ref, persist_arxiv=False)
+    if isinstance(paper, PaperCandidate):
+        raise ValueError("paper_index_not_ready")
+    paper_id = int(paper.id)
+    if not _paper_in_context_scope(context, paper_id):
+        raise ValueError("paper_not_in_context_scope")
+    if context.workspace_id is not None and not context.loaded_workspace_index:
+        raise ValueError("read_workspace_index_first")
+    if paper_id not in context.loaded_paper_indexes:
+        raise ValueError("read_paper_index_first")
+    with connect() as conn:
+        if not paper_is_accessible(conn, paper_id, context.user_id):
+            raise ValueError("paper_not_found")
+        if context.workspace_id is None:
+            raise ValueError("workspace_required_for_paper_index")
+        current_index = read_paper_context_index(
+            conn,
+            context.workspace_id,
+            paper_id,
+            context.user_id,
+        )
+        if current_index.get("status") != "completed":
+            raise ValueError("paper_index_not_ready")
+        section = get_paper_section(conn, paper_id, payload.section_id)
+    if section is None:
+        raise ValueError("section_not_found")
+    return {
+        "paper_ref": f"paper:{paper_id}",
+        "requested_ref": payload.paper_ref,
+        "title": paper.title,
+        "section_id": str(section["section_id"]),
+        "content": str(section["content"]),
+        "source_hash": current_index["source_hash"],
     }
 
 
@@ -311,6 +425,15 @@ def build_agent_tool_registry(
                 _workspace_search,
             )
         )
+    if context.workspace_id is not None:
+        definitions.append(
+            AgentToolDefinition(
+                "read_workspace_index",
+                "L1: Read the verified Workspace Context Index. Use this before selecting a Workspace paper for detailed questions.",
+                WorkspaceIndexReadInput,
+                _read_workspace_index,
+            )
+        )
     if profile == "deep_research":
         definitions.append(
             AgentToolDefinition(
@@ -324,16 +447,28 @@ def build_agent_tool_registry(
         definitions.extend(
             [
                 AgentToolDefinition(
+                    "read_paper_index",
+                    "L2: Read one paper's verified *.index.md entry before opening original sections.",
+                    PaperReadInput,
+                    _read_paper_index,
+                ),
+                AgentToolDefinition(
                     "read_abstract",
                     "Read metadata and abstract for a paper_ref returned by a paper search.",
                     PaperReadInput,
                     _read_abstract,
                 ),
                 AgentToolDefinition(
-                    "read_complete_paper",
-                    "Read a complete paper by paper_ref in bounded pages. Continue with next_cursor when truncated.",
-                    CompletePaperReadInput,
-                    _read_complete_paper,
+                    "list_paper_sections",
+                    "After L2, list only explicit section IDs for a parsed paper. This tool never returns section text.",
+                    PaperReadInput,
+                    _list_paper_sections,
+                ),
+                AgentToolDefinition(
+                    "read_paper_section",
+                    "L3: Read one complete original Markdown section by paper_ref and section_id. Use after L2 identifies a relevant section.",
+                    PaperSectionReadInput,
+                    _read_paper_section,
                 ),
             ]
         )

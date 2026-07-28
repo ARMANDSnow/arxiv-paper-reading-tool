@@ -4,6 +4,7 @@ import sqlite3
 from typing import Any, cast
 
 from .papers import get_paper_detail, row_to_paper
+from .context_indexes import mark_workspace_indexes_for_folder_stale
 from .uploads import (
     accessible_paper_condition,
     paper_is_accessible,
@@ -23,6 +24,13 @@ def set_favorite(
         conn.rollback()
         raise ValueError("paper not found")
     folders = ensure_user_library(conn, user_id)
+    previous_folder_ids = {
+        int(row["folder_id"])
+        for row in conn.execute(
+            "SELECT DISTINCT folder_id FROM library_items WHERE user_id = ? AND paper_id = ?",
+            (user_id, paper_id),
+        ).fetchall()
+    }
     if favorite:
         conn.execute(
             "INSERT OR IGNORE INTO library_items (user_id, paper_id, folder_id) VALUES (?, ?, ?)",
@@ -30,6 +38,15 @@ def set_favorite(
         )
     else:
         conn.execute("DELETE FROM library_items WHERE user_id = ? AND paper_id = ?", (user_id, paper_id))
+    current_folder_ids = {
+        int(row["folder_id"])
+        for row in conn.execute(
+            "SELECT DISTINCT folder_id FROM library_items WHERE user_id = ? AND paper_id = ?",
+            (user_id, paper_id),
+        ).fetchall()
+    }
+    for folder_id in previous_folder_ids | current_folder_ids:
+        mark_workspace_indexes_for_folder_stale(conn, folder_id)
     conn.execute(
         "INSERT INTO reading_history (user_id, paper_id, action) VALUES (?, ?, ?)",
         (user_id, paper_id, "收藏" if favorite else "取消收藏"),
@@ -234,7 +251,7 @@ def move_library_item(
     commit: bool = True,
 ) -> dict[str, Any]:
     item = conn.execute(
-        "SELECT paper_id FROM library_items WHERE id = ? AND user_id = ?",
+        "SELECT paper_id, folder_id FROM library_items WHERE id = ? AND user_id = ?",
         (item_id, user_id),
     ).fetchone()
     if item is None or not paper_is_accessible(conn, int(item["paper_id"]), user_id):
@@ -252,6 +269,8 @@ def move_library_item(
     if cursor.rowcount == 0:
         conn.rollback()
         raise ValueError("library item not found")
+    mark_workspace_indexes_for_folder_stale(conn, int(item["folder_id"]))
+    mark_workspace_indexes_for_folder_stale(conn, folder_id)
     if commit:
         conn.commit()
     return next(item for item in list_library_items(conn, user_id=user_id) if item["library_item_id"] == item_id)

@@ -268,22 +268,66 @@ function toolResultSummary(toolName: string, result: unknown, isError?: boolean)
   if (!result || typeof result !== "object") return isError ? "工具执行失败" : "工具已完成"
   const value = result as Record<string, unknown>
   if (typeof value.error === "string") return `失败：${value.error}`
+  if (toolName === "read_workspace_index") return `L1 · ${typeof value.paper_count === "number" ? `${value.paper_count} 篇论文` : "工作区概览"}`
+  if (toolName === "read_paper_index") return `L2 · ${Array.isArray(value.entries) ? `${value.entries.length} 条索引` : "论文索引"}`
   if (typeof value.count === "number") return `返回 ${value.count} 篇论文`
-  if (toolName === "read_complete_paper") {
-    const chars = typeof value.content === "string" ? value.content.length : 0
-    return `${chars.toLocaleString()} 字符${value.truncated ? "，可继续读取" : "，已读完"}`
-  }
+  if (toolName === "list_paper_sections") return `返回 ${Array.isArray(value.sections) ? value.sections.length : 0} 个章节`
+  if (toolName === "read_paper_section") return `L3 · ${typeof value.content === "string" ? value.content.length.toLocaleString() : 0} 字符章节`
   if (toolName === "read_abstract") return "摘要已读取"
   if (toolName === "load_skill" && typeof value.name === "string") return `已加载 ${value.name}`
   return isError ? "工具执行失败" : "工具已完成"
 }
 
+function contextLevel(toolName: string): "L1" | "L2" | "L3" | null {
+  if (toolName === "read_workspace_index") return "L1"
+  if (toolName === "read_paper_index") return "L2"
+  if (toolName === "read_paper_section") return "L3"
+  return null
+}
+
+function contextToolLabel(toolName: string): string {
+  if (toolName === "read_workspace_index") return "工作区概览"
+  if (toolName === "read_paper_index") return "论文索引"
+  if (toolName === "read_paper_section") return "原文章节"
+  return toolName
+}
+
+function ContextTrace() {
+  const calls = useAuiState((state) => state.message.content
+    .filter((part): part is ChatToolCallPart => part.type === "tool-call")
+    .filter((part) => contextLevel(part.toolName) !== null && part.result !== undefined))
+  if (!calls.length) return null
+  return (
+    <details className="mt-3 rounded-lg border bg-muted/35 px-3 py-2 text-xs">
+      <summary className="cursor-pointer select-none font-medium text-foreground">上下文依据 · 按需加载</summary>
+      <div className="mt-2 grid gap-1.5 text-muted-foreground">
+        {calls.map((call) => {
+          const level = contextLevel(call.toolName)
+          const result = call.result && typeof call.result === "object" ? call.result as Record<string, unknown> : {}
+          const failed = call.isError || typeof result.error === "string"
+          const title = typeof result.title === "string" ? ` · ${result.title}` : ""
+          const section = typeof result.section_id === "string" ? ` · §${result.section_id}` : ""
+          return (
+            <div key={call.toolCallId} className="flex items-start gap-2">
+              <span className="rounded bg-background px-1.5 py-0.5 font-medium text-foreground">{level}</span>
+              <span>{contextToolLabel(call.toolName)}{title}{section}：{failed ? "未加载" : "已读取"}</span>
+            </div>
+          )
+        })}
+        <div className="pt-1 text-[11px]">仅展示本次回答实际完成的上下文工具调用；未默认加载论文全文。</div>
+      </div>
+    </details>
+  )
+}
+
 function ToolCallCard({ toolName, args, result, isError }: ToolCallMessagePartProps) {
+  const level = contextLevel(toolName)
   return (
     <div className={`my-2 rounded-xl border px-3 py-2.5 ${isError ? "border-destructive/40 bg-destructive/5" : "bg-muted/45"}`}>
       <div className="flex items-center gap-2 text-xs">
         <Wrench className={`size-3.5 ${isError ? "text-destructive" : "text-primary"}`} />
-        <span className="font-medium">{toolName}</span>
+        {level ? <span className="rounded bg-background px-1.5 py-0.5 font-medium">{level}</span> : null}
+        <span className="font-medium">{level ? contextToolLabel(toolName) : toolName}</span>
         <span className="ml-auto text-muted-foreground">{toolResultSummary(toolName, result, isError)}</span>
       </div>
       {Object.keys(args ?? {}).length ? (
@@ -306,6 +350,7 @@ function AssistantMessage() {
         <MessagePrimitive.Error>
           <span className="text-destructive">生成失败，请检查模型配置或稍后重试。</span>
         </MessagePrimitive.Error>
+        <ContextTrace />
         <ForkAction />
       </div>
       <div className="flex items-center gap-1">

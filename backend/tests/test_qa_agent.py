@@ -30,39 +30,75 @@ class ScriptedToolCallingLLM:
                     {
                         "id": "search-1",
                         "type": "function",
-                        "function": {"name": "search_text", "arguments": json.dumps({"query": "RAG Evidence Grounding", "limit": 10})},
+                        "function": {
+                            "name": "search_metadata",
+                            "arguments": json.dumps(
+                                {"query": "RAG Evidence Grounding", "limit": 10}
+                            ),
+                        },
                     }
                 ],
             }
         if self.turn == 2:
             search_payload = json.loads(messages[-1]["content"])
-            selected = []
-            seen_papers = set()
-            for item in search_payload["items"]:
-                if item["paper_id"] in seen_papers:
-                    continue
-                seen_papers.add(item["paper_id"])
-                selected.append(item)
-                if len(selected) == 2:
-                    break
+            selected = [
+                item
+                for item in search_payload["items"]
+                if item["processing_status"] == "processed"
+            ][:2]
             return {
                 "role": "assistant",
                 "content": None,
                 "tool_calls": [
                     {
-                        "id": f"open-{index}",
+                        "id": f"sections-{index}",
                         "type": "function",
-                        "function": {"name": "open_evidence", "arguments": json.dumps({"ref_id": item["ref_id"]})},
+                        "function": {
+                            "name": "list_sections",
+                            "arguments": json.dumps(
+                                {"paper_ids": [item["paper_id"]], "limit": 1}
+                            ),
+                        },
                     }
                     for index, item in enumerate(selected, start=1)
+                ],
+            }
+        if self.turn == 3:
+            catalogs = [
+                json.loads(message["content"])
+                for message in messages
+                if message.get("role") == "tool"
+                and message.get("tool_call_id", "").startswith("sections-")
+            ]
+            selected_sections = [
+                catalog["items"][0] for catalog in catalogs if catalog["items"]
+            ]
+            return {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": f"read-{index}",
+                        "type": "function",
+                        "function": {
+                            "name": "read_section",
+                            "arguments": json.dumps(
+                                {
+                                    "paper_id": section["paper_id"],
+                                    "section_id": section["section_id"],
+                                }
+                            ),
+                        },
+                    }
+                    for index, section in enumerate(selected_sections, start=1)
                 ],
             }
         return {
             "role": "assistant",
             "content": json.dumps(
                 {
-                    "answer": "两篇论文都强调可追溯证据 [E1][E2]。",
-                    "citation_ids": ["E1", "E2"],
+                    "answer": "两篇论文都强调可追溯证据 [S1][S2]。",
+                    "citation_ids": ["S1", "S2"],
                     "confidence": 0.82,
                 },
                 ensure_ascii=False,
@@ -70,38 +106,39 @@ class ScriptedToolCallingLLM:
         }
 
 
-def test_real_agent_state_machine_opens_cross_paper_evidence_and_filters_citations():
+def test_real_agent_state_machine_reads_cross_paper_sections_and_filters_citations():
     conn = seeded_db()
     result = run_qa_agent(conn, "比较 RAG 的证据策略", client=ScriptedToolCallingLLM())
 
     assert result["execution"]["mode"] == "agentic_real"
     assert result["execution"]["status"] == "completed"
-    assert result["execution"]["tool_call_count"] == 3
+    assert result["execution"]["tool_call_count"] == 5
     assert len({item["paper_id"] for item in result["citations"]}) == 2
-    assert [item["evidence_id"] for item in result["citations"]] == ["E1", "E2"]
+    assert [item["evidence_id"] for item in result["citations"]] == ["S1", "S2"]
 
 
-def test_toolbox_rejects_out_of_scope_and_unsearched_evidence():
+def test_toolbox_rejects_out_of_scope_and_unknown_section():
     conn = seeded_db()
-    paper_ids = [row["id"] for row in conn.execute("SELECT id FROM papers ORDER BY id LIMIT 2").fetchall()]
+    paper_ids = [
+        row["id"] for row in conn.execute("SELECT id FROM papers ORDER BY id LIMIT 2").fetchall()
+    ]
     toolbox = PaperToolbox(conn, [paper_ids[0]])
 
-    empty_scope = toolbox.search_text("RAG", paper_ids=[])
-    assert empty_scope == {"items": [], "count": 0}
+    assert toolbox.list_sections(paper_ids=[]) == {"items": [], "count": 0}
 
     try:
-        toolbox.search_text("RAG", paper_ids=[paper_ids[1]])
+        toolbox.list_sections(paper_ids=[paper_ids[1]])
     except ToolInputError as exc:
         assert str(exc) == "paper_out_of_scope"
     else:
-        raise AssertionError("out-of-scope search must fail")
+        raise AssertionError("out-of-scope section catalog must fail")
 
     try:
-        toolbox.open_evidence("chunk:999999")
+        toolbox.read_section(paper_ids[0], "missing")
     except ToolInputError as exc:
-        assert str(exc) == "ref_not_in_search_results"
+        assert str(exc) == "section_not_found"
     else:
-        raise AssertionError("unsearched evidence must fail")
+        raise AssertionError("unknown section must fail")
 
     assert toolbox.citations([]) == []
 
@@ -111,7 +148,7 @@ class PrematureAnswerLLM:
         return {"role": "assistant", "content": '{"answer":"猜测","citation_ids":[],"confidence":0.9}'}
 
 
-def test_agent_refuses_answer_when_model_never_opens_evidence():
+def test_agent_refuses_answer_when_model_never_reads_a_section():
     conn = seeded_db()
     result = run_qa_agent(conn, "没有检索就回答", client=PrematureAnswerLLM())
 
@@ -150,8 +187,8 @@ class MetadataOnlyThenFinalLLM:
             "role": "assistant",
             "content": json.dumps(
                 {
-                    "answer": "编排器补全了两篇论文的证据 [E1][E2]。",
-                    "citation_ids": ["E1", "E2"],
+                    "answer": "编排器补全了两篇论文的证据 [S1][S2]。",
+                    "citation_ids": ["S1", "S2"],
                     "confidence": 0.76,
                 },
                 ensure_ascii=False,
@@ -167,18 +204,18 @@ def test_agent_recovers_when_model_stops_after_metadata_search():
     assert result["execution"]["stop_reason"] == "evidence_recovery_final"
     assert result["execution"]["tool_call_count"] == 5
     assert len({item["paper_id"] for item in result["citations"]}) == 2
-    assert [item["evidence_id"] for item in result["citations"]] == ["E1", "E2"]
+    assert [item["evidence_id"] for item in result["citations"]] == ["S1", "S2"]
 
 
 class InvalidCitationLLM(ScriptedToolCallingLLM):
     def chat(self, messages, tools=None, tool_choice=None):
-        if self.turn < 2:
+        if self.turn < 3:
             return super().chat(messages, tools, tool_choice)
         self.turn += 1
         return {
             "role": "assistant",
             "content": json.dumps(
-                {"answer": "伪造引用 [E999]", "citation_ids": ["E999"], "confidence": 0.99},
+                {"answer": "伪造引用 [S999]", "citation_ids": ["S999"], "confidence": 0.99},
                 ensure_ascii=False,
             ),
         }
@@ -190,14 +227,14 @@ def test_invalid_answer_citation_triggers_grounded_fallback():
 
     assert result["execution"]["status"] == "fallback"
     assert result["execution"]["stop_reason"] == "citation_validation_fallback"
-    assert "E999" not in result["answer"]
+    assert "S999" not in result["answer"]
     assert result["citations"]
 
 
 class FourCallsLLM:
     def __init__(self):
         self.turn = 0
-        self.selected = []
+        self.section = None
 
     def chat(self, messages, tools=None, tool_choice=None):
         self.turn += 1
@@ -209,34 +246,73 @@ class FourCallsLLM:
                     {
                         "id": "search",
                         "type": "function",
-                        "function": {"name": "search_text", "arguments": '{"query":"RAG","limit":8}'},
+                        "function": {
+                            "name": "search_metadata",
+                            "arguments": '{"query":"RAG","limit":8}',
+                        },
                     }
                 ],
             }
         if self.turn == 2:
             payload = json.loads(messages[-1]["content"])
-            self.selected = payload["items"][:4]
+            paper_id = payload["items"][0]["paper_id"]
             return {
                 "role": "assistant",
                 "content": None,
                 "tool_calls": [
                     {
-                        "id": f"open-{index}",
+                        "id": "sections",
                         "type": "function",
-                        "function": {"name": "open_evidence", "arguments": json.dumps({"ref_id": item["ref_id"]})},
+                        "function": {
+                            "name": "list_sections",
+                            "arguments": json.dumps({"paper_ids": [paper_id], "limit": 1}),
+                        },
                     }
-                    for index, item in enumerate(self.selected, start=1)
                 ],
             }
-        tool_responses = [item for item in messages if item.get("role") == "tool" and item.get("tool_call_id", "").startswith("open-")]
-        assert [item["tool_call_id"] for item in tool_responses] == ["open-1", "open-2", "open-3", "open-4"]
+        if self.turn == 3:
+            catalog = json.loads(messages[-1]["content"])
+            self.section = catalog["items"][0]
+            return {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": f"read-{index}",
+                        "type": "function",
+                        "function": {
+                            "name": "read_section",
+                            "arguments": json.dumps(
+                                {
+                                    "paper_id": self.section["paper_id"],
+                                    "section_id": self.section["section_id"],
+                                    "max_chars": 8_000 + index,
+                                }
+                            ),
+                        },
+                    }
+                    for index in range(1, 5)
+                ],
+            }
+        tool_responses = [
+            item
+            for item in messages
+            if item.get("role") == "tool"
+            and item.get("tool_call_id", "").startswith("read-")
+        ]
+        assert [item["tool_call_id"] for item in tool_responses] == [
+            "read-1",
+            "read-2",
+            "read-3",
+            "read-4",
+        ]
         assert json.loads(tool_responses[-1]["content"])["error"] == "tool_budget_exceeded"
         return {
             "role": "assistant",
             "content": json.dumps(
                 {
-                    "answer": "已完成引用 [E1][E2][E3]。",
-                    "citation_ids": ["E1", "E2", "E3"],
+                    "answer": "已完成引用 [S1][S2][S3]。",
+                    "citation_ids": ["S1", "S2", "S3"],
                     "confidence": 0.7,
                 },
                 ensure_ascii=False,
@@ -249,5 +325,5 @@ def test_per_turn_budget_pairs_every_declared_tool_call_before_finalizing():
     result = run_qa_agent(conn, "RAG", client=FourCallsLLM())
 
     assert result["execution"]["status"] == "completed"
-    assert result["execution"]["tool_call_count"] == 4
+    assert result["execution"]["tool_call_count"] == 5
     assert len(result["citations"]) == 3

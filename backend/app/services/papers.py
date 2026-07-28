@@ -15,11 +15,11 @@ from ..repositories.uploads import (
 from ..repositories.papers import (
     get_paper_detail,
     get_paper_title,
-    list_paper_chunks,
     list_papers,
     paper_exists,
     upsert_paper,
 )
+from ..repositories.context_indexes import mark_paper_context_indexes_stale
 from ..repositories.paper_processing import enqueue_paper_processing, processing_projection
 from .remote_pdf import PaperPdfService
 
@@ -98,19 +98,6 @@ def read_detail(
     return detail
 
 
-def read_chunks(
-    conn: sqlite3.Connection,
-    paper_id: int,
-    *,
-    limit: int,
-    offset: int,
-    user_id: int,
-) -> tuple[list[dict[str, Any]], int] | None:
-    if not paper_is_accessible(conn, paper_id, user_id):
-        return None
-    return list_paper_chunks(conn, paper_id, limit=limit, offset=offset)
-
-
 def resolve_pdf(conn: sqlite3.Connection, paper_id: int, user_id: int) -> PaperPdf | None:
     if not paper_is_accessible(conn, paper_id, user_id):
         return None
@@ -164,6 +151,7 @@ def change_upload_visibility(
         visibility=visibility,
         commit=False,
     )
+    mark_paper_context_indexes_stale(conn, paper_id)
     detail = get_paper_detail(conn, paper_id, user_id=user_id)
     if detail is None:
         conn.rollback()

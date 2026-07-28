@@ -9,7 +9,8 @@ import {
   fetchLibraryFolders,
   fetchLibraryItems,
   fetchPaperDetail,
-  fetchPaperChunks,
+  fetchPaperContextIndex,
+  fetchPaperSections,
   fetchPapers,
   fetchStats,
   fetchSubscriptions,
@@ -54,6 +55,9 @@ import {
   setResearchProjectArchived,
   updateResearchProject,
   fetchWorkspaces,
+  fetchWorkspaceContextIndex,
+  buildWorkspaceContextIndex,
+  buildPaperContextIndex,
   createWorkspace,
   updateWorkspace,
   deleteWorkspace,
@@ -84,7 +88,8 @@ export const queryKeys = {
   stats: ["stats"] as const,
   papers: (filters: PaperFilters = {}) => ["papers", filters] as const,
   paper: (id: number) => ["paper", id] as const,
-  paperChunks: (id: number) => ["paper-chunks", id] as const,
+  paperContextIndex: (id: number) => ["paper-context-index", id] as const,
+  paperSections: (id: number) => ["paper-sections", id] as const,
   wikiSearch: (q: string) => ["wiki-search", q] as const,
   qa: ["qa"] as const,
   graph: (filters: GraphFilters = {}) => ["graph", filters] as const,
@@ -103,6 +108,7 @@ export const queryKeys = {
   researchReportLibrary: ["research-report-library"] as const,
   chatThreads: ["chat-threads"] as const,
   workspaces: ["workspaces"] as const,
+  workspaceContextIndex: (id: string) => ["workspace-context-index", id] as const,
 }
 
 function invalidateResearchProject(queryClient: ReturnType<typeof useQueryClient>, projectId: string) {
@@ -207,6 +213,24 @@ export function useResearchReportLibraryQuery() {
 
 export function useWorkspacesQuery() {
   return useQuery({ queryKey: queryKeys.workspaces, queryFn: fetchWorkspaces })
+}
+
+export function useWorkspaceContextIndexQuery(workspaceId: string) {
+  return useQuery({
+    queryKey: queryKeys.workspaceContextIndex(workspaceId),
+    queryFn: () => fetchWorkspaceContextIndex(workspaceId),
+    enabled: Boolean(workspaceId),
+  })
+}
+
+export function useBuildWorkspaceContextIndexMutation(workspaceId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => buildWorkspaceContextIndex(workspaceId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceContextIndex(workspaceId) })
+    },
+  })
 }
 
 export function useGeneralChatThreadsQuery() {
@@ -440,11 +464,30 @@ export function usePaperQuery(id: number) {
   })
 }
 
-export function usePaperChunksQuery(id: number, enabled = true) {
+export function usePaperSectionsQuery(id: number, enabled = true) {
   return useQuery({
-    queryKey: queryKeys.paperChunks(id),
-    queryFn: () => fetchPaperChunks(id),
+    queryKey: queryKeys.paperSections(id),
+    queryFn: () => fetchPaperSections(id),
     enabled: enabled && Number.isFinite(id) && id > 0,
+  })
+}
+
+export function usePaperContextIndexQuery(id: number, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.paperContextIndex(id),
+    queryFn: () => fetchPaperContextIndex(id),
+    enabled: enabled && Number.isFinite(id) && id > 0,
+  })
+}
+
+export function useBuildPaperContextIndexMutation(id: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => buildPaperContextIndex(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.paperContextIndex(id) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces })
+    },
   })
 }
 
@@ -590,7 +633,7 @@ export function useParsePaperDocumentMutation() {
     onSuccess: (result, paperId) => {
       void result
       queryClient.invalidateQueries({ queryKey: queryKeys.paper(paperId) })
-      queryClient.invalidateQueries({ queryKey: queryKeys.paperChunks(paperId) })
+      queryClient.invalidateQueries({ queryKey: queryKeys.paperSections(paperId) })
     },
   })
 }

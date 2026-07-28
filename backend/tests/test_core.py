@@ -22,7 +22,7 @@ from backend.app.database import (
     get_paper_detail,
     init_db,
     init_schema,
-    list_paper_chunks,
+    list_paper_sections,
     list_papers,
     replace_wiki_sections,
     set_favorite,
@@ -40,7 +40,9 @@ from backend.app.db.migrations import (
 )
 from backend.app.main import app
 from backend.app.models import AssetId, AssetInfo, PaperCandidate, PaperSource
+from backend.app.repositories.projects import add_project_item, create_project
 from backend.app.repositories.uploads import paper_is_accessible
+from backend.app.repositories.workspaces import create_workspace
 from backend.app.services.paper_analysis import PaperSummaryGenerator, process_paper
 from backend.app.services.asset_store import LocalAssetStore
 from backend.app.services.remote_pdf import PaperPdfService, RemotePdfError
@@ -69,6 +71,12 @@ from backend.app.services.conversations import (
     list_threads,
     prepare_run,
     stream_run,
+)
+from backend.app.services.context_indexes import (
+    build_paper_context_index,
+    build_workspace_context_index,
+    get_current_paper_context_index,
+    get_current_workspace_context_index,
 )
 from backend.app.services.chat_routing import (
     ChatRoutingUnavailable,
@@ -617,15 +625,15 @@ def test_search_uses_real_keywords_only():
     assert search_wiki(conn, "definitely-no-such-topic", limit=5) == []
 
 
-def test_chunks_and_derived_knowledge_are_invalidated_when_pdf_asset_changes():
+def test_sections_and_derived_knowledge_are_invalidated_when_pdf_asset_changes():
     conn = memory_db()
     paper_id = conn.execute("SELECT id FROM papers WHERE processing_status = 'processed' LIMIT 1").fetchone()["id"]
-    assert list_paper_chunks(conn, paper_id)[1] > 0
+    assert list_paper_sections(conn, paper_id)
     assert conn.execute("SELECT COUNT(*) FROM wiki_sections WHERE paper_id = ?", (paper_id,)).fetchone()[0] > 0
 
     set_paper_asset_id(conn, paper_id, AssetId(f"sha256:{'c' * 64}"))
 
-    assert list_paper_chunks(conn, paper_id) == ([], 0)
+    assert list_paper_sections(conn, paper_id) == []
     assert conn.execute("SELECT processing_status FROM papers WHERE id = ?", (paper_id,)).fetchone()[0] == "pending"
     assert conn.execute("SELECT 1 FROM paper_documents WHERE paper_id = ?", (paper_id,)).fetchone() is None
     assert conn.execute("SELECT 1 FROM wiki_sections WHERE paper_id = ?", (paper_id,)).fetchone() is None
@@ -637,7 +645,7 @@ def test_classic_qa_does_not_fall_back_to_unparsed_metadata():
     paper_id = conn.execute("SELECT id FROM papers WHERE processing_status = 'pending'").fetchone()["id"]
     result = answer_question(conn, "Pending Paper", [paper_id])
     assert result["citations"] == []
-    assert "已解析" in result["answer"]
+    assert result["answer"] == "No parsed paper sections are available for a grounded answer."
 
 
 def test_metadata_search_recalls_named_paper_from_a_long_research_query():
@@ -762,7 +770,7 @@ def test_metadata_refresh_preserves_processed_state_and_document():
     state = conn.execute("SELECT processing_status FROM papers WHERE id = ?", (paper_id,)).fetchone()
     assert state["processing_status"] == "processed"
     assert conn.execute("SELECT 1 FROM paper_documents WHERE paper_id = ?", (paper_id,)).fetchone() is not None
-    assert conn.execute("SELECT COUNT(*) FROM paper_chunks WHERE paper_id = ?", (paper_id,)).fetchone()[0] > 0
+    assert conn.execute("SELECT COUNT(*) FROM paper_sections WHERE paper_id = ?", (paper_id,)).fetchone()[0] > 0
 
 
 def test_api_health_reports_llm_unavailable(api_client):
@@ -782,13 +790,12 @@ def test_api_qa_requires_configured_llm(api_client):
     assert response.status_code == 503
 
 
-def test_api_chunks_returns_current_parsed_document_chunks(api_client):
+def test_api_sections_returns_current_parsed_document_sections(api_client):
     paper_id = api_client.get("/api/papers?q=RAG%20Evidence%20Grounding").json()["items"][0]["id"]
-    response = api_client.get(f"/api/papers/{paper_id}/chunks?limit=2")
+    response = api_client.get(f"/api/papers/{paper_id}/sections")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["count"] == 2
-    assert payload["total"] >= 2
+    assert len(payload["items"]) >= 1
     assert all(item["paper_id"] == paper_id for item in payload["items"])
 
 
@@ -2067,7 +2074,95 @@ def test_standalone_research_run_rejects_chat_association(api_client):
     assert response.status_code == 422
 
 
-def test_chat_context_always_contains_full_paper():
+def test_tiered_context_builds_verified_l2_and_l1_and_marks_stale():
+    conn = memory_db()
+    paper_id = conn.execute("SELECT id FROM papers LIMIT 1").fetchone()["id"]
+    source_hash = "e" * 64
+    markdown = """# SoarAlto
+
+## 1. Problem
+
+Hotness is not always a reliable proxy for performance-criticality.
+
+## 2. Method
+
+The system uses an amortized offcore latency metric to rank performance-critical data.
+
+## 3. Results
+
+The evaluation improves performance across representative workloads."""
+    conn.execute(
+        """
+        UPDATE paper_documents
+        SET source_hash = ?, content_markdown = ?, token_count = ?, status = 'completed'
+        WHERE paper_id = ?
+        """,
+        (source_hash, markdown, 80, paper_id),
+    )
+    from backend.app.repositories.paper_sections import replace_paper_sections
+    from backend.app.services.paper_sections import extract_paper_sections
+
+    replace_paper_sections(conn, paper_id, extract_paper_sections(markdown))
+    conn.commit()
+
+    l2 = build_paper_context_index(conn, paper_id)
+    assert l2["status"] == "completed"
+    assert l2["index_markdown"].startswith("---\n# RAG Evidence Grounding")
+    assert "## Header" in l2["index_markdown"]
+    assert "## Content" in l2["index_markdown"]
+    assert l2["evidence_count"] == 3
+    assert "(1.1) [原文] Hotness is not always" in l2["index_markdown"]
+    assert "(2.1) [原文] The system uses" in l2["index_markdown"]
+    assert "(3.1) [原文] The evaluation improves" in l2["index_markdown"]
+    evidence = l2["evidence"][0]
+    section = conn.execute(
+        "SELECT content FROM paper_sections WHERE paper_id = ? AND section_id = ?",
+        (paper_id, evidence["section_id"]),
+    ).fetchone()
+    assert section is not None
+    assert str(section["content"])[evidence["quote_start"] : evidence["quote_end"]] == evidence["quote"]
+    assert {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(paper_sections)").fetchall()
+    } == {"paper_id", "section_id", "content"}
+
+    project = create_project(conn, 1, "Tiered Context Project", "L1 render source")
+    add_project_item(conn, str(project["id"]), 1, "paper", paper_id=paper_id)
+    workspace = create_workspace(
+        conn,
+        user_id=1,
+        title="Tiered Context Workspace",
+        description="Build L1 from verified L2",
+        project_id=str(project["id"]),
+    )
+    l1 = build_workspace_context_index(conn, str(workspace["id"]), 1)
+    assert l1["status"] == "completed"
+    assert "Workspace Context Index" in l1["index_markdown"]
+    assert f"Paper-Ref: paper:{paper_id}" in l1["index_markdown"]
+    assert f"L2: paper:{paper_id}.index.md" in l1["index_markdown"]
+    assert l1["paper_indexes"] == [
+        {
+            "workspace_id": str(workspace["id"]),
+            "paper_id": paper_id,
+            "source_hash": l2["source_hash"],
+            "paper_index_content_hash": l2["content_hash"],
+            "status": "completed",
+            "error": None,
+            "created_at": l1["paper_indexes"][0]["created_at"],
+            "updated_at": l1["paper_indexes"][0]["updated_at"],
+        }
+    ]
+
+    conn.execute(
+        "UPDATE paper_documents SET source_hash = ? WHERE paper_id = ?",
+        ("d" * 64, paper_id),
+    )
+    conn.commit()
+    assert get_current_paper_context_index(conn, paper_id)["status"] == "stale"
+    assert get_current_workspace_context_index(conn, str(workspace["id"]), 1)["status"] == "stale"
+
+
+def test_paper_chat_does_not_inject_full_document():
     conn = memory_db()
     paper_id = conn.execute("SELECT id FROM papers LIMIT 1").fetchone()["id"]
     thread = create_thread(conn, paper_id)
@@ -2089,7 +2184,8 @@ def test_chat_context_always_contains_full_paper():
     )
     assert run["agent_mode"] == "normal"
     messages = build_model_messages(conn, run)
-    assert "METHOD_SENTINEL" in messages[1]["content"]
+    assert "METHOD_SENTINEL" not in "\n".join(str(message["content"]) for message in messages)
+    assert "read_paper_index" in messages[0]["content"]
     assert messages[-1]["content"] == "Explain the method."
 
 
