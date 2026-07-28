@@ -8,6 +8,7 @@ import pytest
 
 from backend.app.config import get_settings
 from backend.app.database import IncompatibleSchemaError, connect, init_db, init_schema, upsert_paper
+from backend.app.db.schema import SCHEMA_VERSION
 from backend.app.models import PaperCandidate, PaperSource
 from backend.app.repositories.paper_processing import (
     claim_next_processing_job,
@@ -127,7 +128,7 @@ def test_v9_database_migrates_to_durable_processing_jobs(processing_database: Pa
 
         init_schema(conn)
 
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert {
             row[1] for row in conn.execute("PRAGMA table_info(paper_processing_jobs)")
         } >= {"paper_id", "status", "lease_owner", "lease_generation", "max_attempts"}

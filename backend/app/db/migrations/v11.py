@@ -14,7 +14,8 @@ def migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
     if "paper_processing_jobs" not in tables:
         _execute_statements(conn, PAPER_PROCESSING_SCHEMA_SQL)
     if "workspaces" not in tables:
-        conn.executescript(
+        _execute_statements(
+            conn,
             """
             CREATE TABLE workspaces (
                 id TEXT PRIMARY KEY,
@@ -30,7 +31,7 @@ def migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
             );
             CREATE INDEX idx_workspaces_owner_updated
                 ON workspaces(owner_user_id, updated_at DESC);
-            """
+            """,
         )
     thread_columns = {
         str(row[1]) for row in conn.execute("PRAGMA table_info(chat_threads)").fetchall()
@@ -39,6 +40,11 @@ def migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE chat_threads ADD COLUMN workspace_id TEXT "
             "REFERENCES workspaces(id) ON DELETE SET NULL"
+        )
+    if "updated_at" not in thread_columns:
+        conn.execute("ALTER TABLE chat_threads ADD COLUMN updated_at TEXT")
+        conn.execute(
+            "UPDATE chat_threads SET updated_at = CURRENT_TIMESTAMP WHERE updated_at IS NULL"
         )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_threads_workspace "

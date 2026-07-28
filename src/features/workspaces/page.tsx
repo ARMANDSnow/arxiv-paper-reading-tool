@@ -1,9 +1,54 @@
+import { Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { useCreateWorkspaceMutation, useLibraryFoldersQuery, useResearchProjectsQuery, useWorkspacesQuery } from "@/lib/query-hooks"
+import {
+  useBuildWorkspaceContextIndexMutation,
+  useCreateWorkspaceMutation,
+  useLibraryFoldersQuery,
+  useResearchProjectsQuery,
+  useWorkspaceContextIndexQuery,
+  useWorkspacesQuery,
+} from "@/lib/query-hooks"
+
+function WorkspaceIndexCard({ workspaceId }: { workspaceId: string }) {
+  const indexQuery = useWorkspaceContextIndexQuery(workspaceId)
+  const buildIndex = useBuildWorkspaceContextIndexMutation(workspaceId)
+  const index = indexQuery.data
+  const label = index?.status === "completed"
+    ? `L1 已就绪 · ${index.paper_count} 篇论文`
+    : index?.status === "stale"
+      ? "L1 已过期"
+      : index?.status === "failed"
+        ? "L1 构建有失败项"
+        : "L1 尚未构建"
+  return (
+    <div className="mt-2 grid gap-2 border-t pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>{label}</span>
+        <Button
+          size="sm"
+          variant={index?.status === "completed" ? "outline" : "secondary"}
+          className="min-h-9"
+          disabled={buildIndex.isPending}
+          onClick={() => void buildIndex.mutateAsync().then(() => toast.success("已构建 L1 工作区索引")).catch((error) => toast.error(error instanceof Error ? error.message : "构建索引失败"))}
+        >
+          {buildIndex.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          {index?.status === "completed" ? "重建三级索引" : "构建三级索引"}
+        </Button>
+      </div>
+      {index?.error ? <p className="text-xs text-amber-700 dark:text-amber-300">部分论文未完成索引：{index.error}</p> : null}
+      {index?.status === "completed" && index.index_markdown ? (
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer select-none">查看 L1 Workspace Context Index</summary>
+          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">{index.index_markdown}</pre>
+        </details>
+      ) : null}
+    </div>
+  )
+}
 
 export function WorkspacesPage() {
   const workspacesQuery = useWorkspacesQuery()
@@ -76,9 +121,12 @@ export function WorkspacesPage() {
         <h2 className="font-semibold">{"\u5df2\u521b\u5efa\u7684 Workspace"}</h2>
         <div className="mt-3 grid gap-2">
           {(workspacesQuery.data ?? []).map((workspace) => (
-            <div key={workspace.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2">
-              <span className="font-medium">{workspace.title}</span>
-              <span className="text-sm text-muted-foreground">{workspace.project_title ?? workspace.folder_name ?? ""}</span>
+            <div key={workspace.id} className="rounded-lg border px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">{workspace.title}</span>
+                <span className="text-sm text-muted-foreground">{workspace.project_title ?? workspace.folder_name ?? ""}</span>
+              </div>
+              <WorkspaceIndexCard workspaceId={workspace.id} />
             </div>
           ))}
           {!workspacesQuery.data?.length ? <p className="text-sm text-muted-foreground">{"\u8fd8\u6ca1\u6709 Workspace\u3002"}</p> : null}

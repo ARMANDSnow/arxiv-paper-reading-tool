@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+import pytest
+
+from backend.app.config import get_settings
+from backend.app.database import connect, init_db
+from backend.app.repositories.projects import add_project_item, create_project
+from backend.app.repositories.workspaces import create_workspace
 from backend.app.services.agent_runtime import AgentRuntimeLimits, run_agent
 from backend.app.services.agent_tools import AgentToolContext, build_agent_tool_registry
 from backend.app.services.chat_parts import decode_parts, encode_parts, tool_call_part
+from backend.app.services.context_indexes import build_workspace_context_index
+from backend.tests.fixtures import add_test_paper
 
 
 class FakeClient:
@@ -91,8 +100,10 @@ def test_deep_research_registry_exposes_only_minimal_tools_and_loads_skill() -> 
     assert names == [
         "search_paper_from_workspace",
         "search_paper_from_arxiv",
+        "read_paper_index",
         "read_abstract",
-        "read_complete_paper",
+        "list_paper_sections",
+        "read_paper_section",
         "load_skill",
     ]
     loaded = registry.invoke("load_skill", {"name": "paper_research"})
@@ -100,6 +111,115 @@ def test_deep_research_registry_exposes_only_minimal_tools_and_loads_skill() -> 
     assert loaded["version"] == "1"
     assert "fixed workflow" in loaded["content"]
     assert context.loaded_skills == {"paper_research"}
+
+
+def _tiered_context_database(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[str, int]:
+    database_path = tmp_path / "tiered-context.sqlite3"
+    monkeypatch.setenv("DATABASE_PATH", str(database_path))
+    get_settings.cache_clear()
+    init_db(database_path)
+    with connect(database_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO users(id, name, username, password_hash, is_active)
+            VALUES (1, 'Tiered User', 'tiered_user', '!', 1)
+            """
+        )
+        paper_id = add_test_paper(
+            conn,
+            source_id="tiered.00001",
+            title="Tiered Context Paper",
+        )
+        conn.commit()
+        project = create_project(conn, 1, "Tiered Project", "Build and read context tiers")
+        add_project_item(conn, str(project["id"]), 1, "paper", paper_id=paper_id)
+        workspace = create_workspace(
+            conn,
+            user_id=1,
+            title="Tiered Workspace",
+            description="A test workspace",
+            project_id=str(project["id"]),
+        )
+        built = build_workspace_context_index(conn, str(workspace["id"]), 1)
+        assert built["status"] == "completed"
+    return str(workspace["id"]), paper_id
+
+
+def test_workspace_tool_chain_reads_real_l1_l2_l3(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace_id, paper_id = _tiered_context_database(tmp_path, monkeypatch)
+    try:
+        context = AgentToolContext(
+            session_id="workspace-session",
+            user_id=1,
+            workspace_id=workspace_id,
+        )
+        registry = build_agent_tool_registry(context, profile="normal")
+        paper_ref = f"paper:{paper_id}"
+
+        assert registry.invoke("read_paper_index", {"paper_ref": paper_ref}) == {
+            "error": "read_workspace_index_first"
+        }
+        assert registry.invoke(
+            "read_paper_section",
+            {"paper_ref": paper_ref, "section_id": "u1"},
+        ) == {"error": "read_workspace_index_first"}
+
+        l1 = registry.invoke("read_workspace_index", {})
+        assert l1["status"] == "completed"
+        assert "Workspace Context Index" in l1["markdown"]
+        assert f"Paper-Ref: paper:{paper_id}" in l1["markdown"]
+
+        l2 = registry.invoke("read_paper_index", {"paper_ref": paper_ref})
+        assert l2["status"] == "completed"
+        assert "## Header" in l2["index_markdown"]
+        assert l2["entries"]
+
+        listed = registry.invoke("list_paper_sections", {"paper_ref": paper_ref})
+        assert listed["source_hash"] == l2["source_hash"]
+        assert listed["sections"] == [{"section_id": l2["entries"][0]["section_id"]}]
+
+        section_id = l2["entries"][0]["section_id"]
+        l3 = registry.invoke(
+            "read_paper_section",
+            {"paper_ref": paper_ref, "section_id": section_id},
+        )
+        assert l3["section_id"] == section_id
+        assert l3["content"].startswith("# Tiered Context Paper")
+        assert l3["source_hash"] == l2["source_hash"]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_paper_tool_chain_requires_l2_before_l3(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, paper_id = _tiered_context_database(tmp_path, monkeypatch)
+    try:
+        context = AgentToolContext(session_id="paper-session", user_id=1, paper_id=paper_id)
+        registry = build_agent_tool_registry(context, profile="normal")
+        paper_ref = f"paper:{paper_id}"
+        assert registry.invoke(
+            "read_paper_section",
+            {"paper_ref": paper_ref, "section_id": "u1"},
+        ) == {"error": "read_paper_index_first"}
+
+        l2 = registry.invoke("read_paper_index", {"paper_ref": paper_ref})
+        assert l2["status"] == "completed"
+        section_id = l2["entries"][0]["section_id"]
+        l3 = registry.invoke(
+            "read_paper_section",
+            {"paper_ref": paper_ref, "section_id": section_id},
+        )
+        assert l3["content"].startswith("# Tiered Context Paper")
+    finally:
+        get_settings.cache_clear()
 
 
 def test_chat_tool_part_round_trips_for_assistant_ui() -> None:

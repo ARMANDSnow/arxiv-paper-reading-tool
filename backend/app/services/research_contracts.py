@@ -96,20 +96,19 @@ class ScreeningResult(StrictResearchModel):
     schema_version: Literal[1] = 1
 
 
-class ChunkEvidenceRef(StrictResearchModel):
+class SectionEvidenceRef(StrictResearchModel):
     evidence_id: str | None = Field(default=None, pattern=r"^EV-[0-9a-f]{24}$")
-    chunk_id: int = Field(ge=1)
     paper_id: int = Field(ge=1)
     source_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    chunk_index: int = Field(ge=0)
-    char_start: int = Field(ge=0)
-    char_end: int = Field(ge=0)
-    heading: str = Field(default="", max_length=1_000)
+    section_id: str = Field(min_length=1, max_length=160)
+    quote: str = Field(min_length=1, max_length=12_000)
+    quote_start: int = Field(ge=0)
+    quote_end: int = Field(ge=0)
 
     @model_validator(mode="after")
-    def valid_offsets(self) -> ChunkEvidenceRef:
-        if self.char_end < self.char_start:
-            raise ValueError("char_end must not precede char_start")
+    def valid_offsets(self) -> SectionEvidenceRef:
+        if self.quote_end < self.quote_start:
+            raise ValueError("quote_end must not precede quote_start")
         return self
 
 
@@ -127,7 +126,7 @@ class PaperBrief(StrictResearchModel):
     key_findings: list[str] = Field(min_length=1, max_length=20)
     limitations: list[str] = Field(default_factory=list, max_length=20)
     relevance: str = Field(min_length=1, max_length=8_000)
-    evidence_ids: list[ChunkEvidenceRef] = Field(min_length=1, max_length=40)
+    evidence_ids: list[SectionEvidenceRef] = Field(min_length=1, max_length=40)
     source_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     schema_version: Literal[1] = 1
 

@@ -77,11 +77,17 @@ def add_paper_chat_thread(
 ) -> dict[str, Any]:
     with connect() as conn:
         try:
-            if payload.workspace_id is not None:
-                raise ValueError("paper chat cannot bind a workspace")
-            return create_thread(conn, paper_id, user.id, payload.title)
+            return create_thread(
+                conn,
+                paper_id,
+                user.id,
+                payload.title,
+                payload.workspace_id,
+            )
         except ValueError as exc:
-            raise HTTPException(status_code=404, detail="论文不存在") from exc
+            if str(exc) == "paper not found":
+                raise HTTPException(status_code=404, detail="paper not found") from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/api/chat/threads")
