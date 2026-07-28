@@ -17,6 +17,7 @@
 2. [Workflow UX/UI 规格](workflow_ux_ui_spec.md)：信息架构、页面布局、按钮与跳转、状态、响应式和视觉规范。
 3. [重构路线图](refactor_roadmap.md)：Harness 架构、数据模型、接口方向、迭代拆分、验证和答辩演示脚本。
 4. [高保真 Workflow 原型](../../UIPrototype/AgenticResearchWorkflow/README.md)：可直接打开的 Chat + Workflow 模拟网页及交互说明。
+5. [Task 3 Context Engineering 方案](task3_context_engineering_design.md)：彻底废止 RAG/Chunk 后的三级论文上下文、Workspace 索引、Section Evidence、会话压缩与事实核验设计。
 
 ## 术语
 

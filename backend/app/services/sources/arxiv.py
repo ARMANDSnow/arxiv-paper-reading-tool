@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from time import sleep
 from urllib.parse import quote_plus
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import re
 import xml.etree.ElementTree as ET
@@ -12,6 +14,14 @@ from ..research_contracts import canonical_arxiv_id
 
 ARXIV_API = "https://export.arxiv.org/api/query"
 ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+class ArxivUpstreamError(RuntimeError):
+    pass
+
+
+class ArxivRateLimitError(ArxivUpstreamError):
+    pass
 
 
 def _clean_text(value: str | None) -> str:
@@ -84,7 +94,31 @@ def fetch_arxiv_papers(
     )
     url = f"{ARXIV_API}?search_query={query}&sortBy=submittedDate&sortOrder=descending&start=0&max_results={max_results}"
     request = Request(url, headers={"User-Agent": "arxiv-paper-wiki-mvp/0.1"})
-    with urlopen(request, timeout=12) as response:
-        data = response.read()
-    root = ET.fromstring(data)
+    data: bytes | None = None
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            with urlopen(request, timeout=12) as response:
+                data = response.read()
+            break
+        except HTTPError as exc:
+            last_error = exc
+            if exc.code == 429:
+                if attempt < 2:
+                    sleep(1.2 * (attempt + 1))
+                    continue
+                raise ArxivRateLimitError("arXiv rate limit reached; please retry in a moment.") from exc
+            raise ArxivUpstreamError(f"arXiv HTTP {exc.code}") from exc
+        except URLError as exc:
+            last_error = exc
+            if attempt < 2:
+                sleep(0.8 * (attempt + 1))
+                continue
+            raise ArxivUpstreamError("arXiv network request failed") from exc
+    if data is None:
+        raise ArxivUpstreamError("arXiv request failed") from last_error
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise ArxivUpstreamError("arXiv returned an invalid Atom feed") from exc
     return [_entry_to_paper(entry) for entry in root.findall(f"{ATOM}entry")]

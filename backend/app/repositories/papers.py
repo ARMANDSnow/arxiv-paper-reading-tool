@@ -4,9 +4,7 @@ import json
 import sqlite3
 from typing import Any
 
-from ..db.schema import rebuild_paper_chunks_fts
 from ..models import AssetId, PaperCandidate, PaperId, PaperRecord, PaperSource
-from ..services.text_utils import deterministic_embedding
 
 
 def row_to_paper_record(row: sqlite3.Row) -> PaperRecord:
@@ -158,6 +156,7 @@ def set_paper_asset_id(
     conn.execute(f"SAVEPOINT {savepoint}")
     try:
         conn.execute("DELETE FROM paper_documents WHERE paper_id = ?", (int(paper_id),))
+        conn.execute("DELETE FROM paper_sections WHERE paper_id = ?", (int(paper_id),))
         conn.execute("UPDATE summary_versions SET is_active = 0 WHERE paper_id = ?", (int(paper_id),))
         conn.execute("DELETE FROM wiki_sections WHERE paper_id = ?", (int(paper_id),))
         conn.execute("DELETE FROM paper_concepts WHERE paper_id = ?", (int(paper_id),))
@@ -197,92 +196,6 @@ def get_paper_title(conn: sqlite3.Connection, paper_id: int) -> str | None:
     return str(row["title"]) if row is not None else None
 
 
-def replace_paper_chunks(
-    conn: sqlite3.Connection,
-    paper_id: int,
-    source_hash: str,
-    chunks: list[dict[str, Any]],
-    *,
-    commit: bool = True,
-) -> None:
-    document = conn.execute(
-        "SELECT id, status, source_hash FROM paper_documents WHERE paper_id = ?",
-        (paper_id,),
-    ).fetchone()
-    if document is None or document["status"] != "completed" or document["source_hash"] != source_hash:
-        raise ValueError("paper document is not current")
-    savepoint = "replace_paper_chunks"
-    conn.execute(f"SAVEPOINT {savepoint}")
-    try:
-        conn.execute("DELETE FROM paper_chunks WHERE paper_id = ?", (paper_id,))
-        for chunk in chunks:
-            content = str(chunk["content"]).strip()
-            if not content:
-                continue
-            conn.execute(
-                """
-                INSERT INTO paper_chunks(
-                    paper_id, document_id, source_hash, chunk_index, heading, content,
-                    char_start, char_end, token_count, embedding_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    paper_id,
-                    int(document["id"]),
-                    source_hash,
-                    int(chunk["chunk_index"]),
-                    str(chunk.get("heading") or f"Document #{int(chunk['chunk_index']) + 1}"),
-                    content,
-                    int(chunk["char_start"]),
-                    int(chunk["char_end"]),
-                    int(chunk["token_count"]),
-                    str(
-                        chunk.get("embedding_json")
-                        or json.dumps(deterministic_embedding(content), ensure_ascii=False)
-                    ),
-                ),
-            )
-    except sqlite3.Error:
-        conn.execute(f"ROLLBACK TO {savepoint}")
-        conn.execute(f"RELEASE {savepoint}")
-        raise
-    conn.execute(f"RELEASE {savepoint}")
-    rebuild_paper_chunks_fts(conn, paper_id)
-    if commit:
-        conn.commit()
-
-
-def list_paper_chunks(
-    conn: sqlite3.Connection,
-    paper_id: int,
-    *,
-    limit: int = 20,
-    offset: int = 0,
-) -> tuple[list[dict[str, Any]], int]:
-    current = conn.execute(
-        "SELECT source_hash FROM paper_documents WHERE paper_id = ? AND status = 'completed'",
-        (paper_id,),
-    ).fetchone()
-    if current is None or not current["source_hash"]:
-        return [], 0
-    params = (paper_id, current["source_hash"])
-    total = conn.execute(
-        "SELECT COUNT(*) AS count FROM paper_chunks WHERE paper_id = ? AND source_hash = ?",
-        params,
-    ).fetchone()["count"]
-    rows = conn.execute(
-        """
-        SELECT id, paper_id, source_hash, chunk_index, heading, content,
-               char_start, char_end, token_count, created_at
-        FROM paper_chunks
-        WHERE paper_id = ? AND source_hash = ?
-        ORDER BY chunk_index LIMIT ? OFFSET ?
-        """,
-        (*params, limit, offset),
-    ).fetchall()
-    return [dict(row) for row in rows], int(total)
-
-
 def replace_wiki_sections(
     conn: sqlite3.Connection,
     paper_id: int,
@@ -298,12 +211,11 @@ def replace_wiki_sections(
     for section, content in sections.items():
         conn.execute(
             """
-            INSERT INTO wiki_sections (paper_id, section, title, content, embedding_json)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO wiki_sections (paper_id, section, title, content)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(paper_id, section) DO UPDATE SET
                 title = excluded.title,
                 content = excluded.content,
-                embedding_json = excluded.embedding_json,
                 updated_at = CURRENT_TIMESTAMP
             """,
             (
@@ -311,7 +223,6 @@ def replace_wiki_sections(
                 section,
                 labels.get(section, f"{section}.md"),
                 content,
-                "[]",
             ),
         )
     if commit:
@@ -331,11 +242,11 @@ def attach_concepts(
         description = concept.get("description", f"{name} 相关概念")
         conn.execute(
             """
-            INSERT INTO concepts (name, description, embedding_json)
-            VALUES (?, ?, ?)
+            INSERT INTO concepts (name, description)
+            VALUES (?, ?)
             ON CONFLICT(name) DO UPDATE SET description = excluded.description
             """,
-            (name, description, "[]"),
+            (name, description),
         )
         concept_row = conn.execute("SELECT id FROM concepts WHERE name = ?", (name,)).fetchone()
         conn.execute(

@@ -12,6 +12,7 @@ def configure_real_client(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "unit-test-placeholder")
     monkeypatch.setenv("LLM_BASE_URL", "https://provider.invalid/v1")
     monkeypatch.setenv("LLM_MAX_OUTPUT_TOKENS", "1200")
+    monkeypatch.setenv("LLM_STREAMING", "true")
     get_settings.cache_clear()
 
 

@@ -1,11 +1,11 @@
 import type {
   ChatMessageRepository, ChatRouteMode, ChatRouteResponse, ChatThread, FolderRecommendation,
-  GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperChunk, PaperProcessingEnqueueResult,
+  GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperContextIndex, PaperProcessingEnqueueResult, PaperSection,
   PaperDocument, PaperSummary, ProjectEntityEvidence, QaResponse, ResearchArtifact,
   ResearchCitation, ResearchProject, ResearchProjectAnalysis, ResearchProjectArtifact,
   ResearchProjectArtifactType, ResearchProjectBacklink, ResearchProjectCoverage,
   ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem, ResearchRun,
-  ResearchRunPaper, Stats, Subscription, User, WikiSearchResult, Workspace,
+  ResearchRunPaper, Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceContextIndex,
 } from "./types";
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -17,7 +17,15 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   }
   const response = await fetch(`${API_BASE}${path}`, { ...options, credentials: "include", headers });
   if (!response.ok) {
-    const message = await response.text();
+    const raw = await response.text();
+    let message = raw
+    try {
+      const parsed = JSON.parse(raw) as { detail?: unknown; message?: unknown }
+      if (typeof parsed.detail === "string" && parsed.detail.length > 0) message = parsed.detail
+      else if (typeof parsed.message === "string" && parsed.message.length > 0) message = parsed.message
+    } catch {
+      // Keep the raw text when the response body is not JSON.
+    }
     throw new Error(message || `HTTP ${response.status}`);
   }
   return response.json() as Promise<T>;
@@ -199,11 +207,10 @@ export async function fetchProjectEntityEvidence(
       status: String(item.status ?? "invalid") as ResearchCitation["status"],
       paper_id: typeof item.paper_id === "number" ? item.paper_id : null,
       paper_title: typeof item.paper_title === "string" ? item.paper_title : null,
-      heading: typeof item.heading === "string" ? item.heading : null,
+      section_id: typeof item.section_id === "string" ? item.section_id : null,
       excerpt: typeof item.excerpt === "string" ? item.excerpt : null,
-      chunk_id: typeof item.chunk_id === "number" ? item.chunk_id : null,
-      char_start: typeof item.char_start === "number" ? item.char_start : null,
-      char_end: typeof item.char_end === "number" ? item.char_end : null,
+      quote_start: typeof item.quote_start === "number" ? item.quote_start : null,
+      quote_end: typeof item.quote_end === "number" ? item.quote_end : null,
     })),
   }
 }
@@ -283,9 +290,17 @@ export async function fetchPaperDetail(id: number): Promise<Paper> {
   return request<Paper>(`/api/papers/${id}`);
 }
 
-export async function fetchPaperChunks(id: number): Promise<PaperChunk[]> {
-  const data = await request<{ items: PaperChunk[] }>(`/api/papers/${id}/chunks?limit=200`)
+export async function fetchPaperSections(id: number): Promise<PaperSection[]> {
+  const data = await request<{ items: PaperSection[] }>(`/api/papers/${id}/sections`)
   return data.items
+}
+
+export async function fetchPaperContextIndex(id: number): Promise<PaperContextIndex> {
+  return request<PaperContextIndex>(`/api/papers/${id}/context-index`)
+}
+
+export async function buildPaperContextIndex(id: number): Promise<PaperContextIndex> {
+  return request<PaperContextIndex>(`/api/papers/${id}/context-index/build`, { method: "POST" })
 }
 
 export async function processPaper(id: number): Promise<Paper> {
@@ -324,6 +339,14 @@ export async function createWorkspace(payload: { title: string; description?: st
 
 export async function fetchWorkspace(workspaceId: string): Promise<Workspace> {
   return request<Workspace>(`/api/workspaces/${workspaceId}`)
+}
+
+export async function fetchWorkspaceContextIndex(workspaceId: string): Promise<WorkspaceContextIndex> {
+  return request<WorkspaceContextIndex>(`/api/workspaces/${workspaceId}/context-index`)
+}
+
+export async function buildWorkspaceContextIndex(workspaceId: string): Promise<WorkspaceContextIndex> {
+  return request<WorkspaceContextIndex>(`/api/workspaces/${workspaceId}/context-index/build`, { method: "POST" })
 }
 
 export async function updateWorkspace(workspaceId: string, payload: { title?: string; description?: string }): Promise<Workspace> {

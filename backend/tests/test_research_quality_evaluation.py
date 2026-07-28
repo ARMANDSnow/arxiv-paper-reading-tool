@@ -11,7 +11,10 @@ from backend.app.services.research_quality_evaluation import (
     ARTIFACT_KINDS,
     EvaluationError,
     GoldCase,
+    JUDGE_SYSTEM_PROMPT,
+    STRUCTURED_RELATION_JUDGE_SYSTEM_PROMPT,
     Prediction,
+    _prompt_for_case,
     generate_predictions,
     load_gold_cases,
     load_predictions,
@@ -269,6 +272,27 @@ def test_judge_uses_strict_schema_and_never_hides_retries() -> None:
     assert len(judge.calls) == 1
     assert judge.calls[0]["max_attempts"] == 1
     assert judge.calls[0]["json_mode"] is False
+
+
+def test_judge_prompt_explicitly_allows_metadata_timeline_and_graph_support() -> None:
+    assert "metadata" in JUDGE_SYSTEM_PROMPT
+    assert "timeline" in JUDGE_SYSTEM_PROMPT
+    assert "graph relation" in JUDGE_SYSTEM_PROMPT
+    assert "supported rather than insufficient" in JUDGE_SYSTEM_PROMPT
+    assert "Examples:" in JUDGE_SYSTEM_PROMPT
+    assert "first submitted to arXiv in 2023" in JUDGE_SYSTEM_PROMPT
+    assert "graph includes RAGAS under arXiv identity 2309.15217" in JUDGE_SYSTEM_PROMPT
+
+
+def test_structured_relation_prompt_is_used_for_timeline_and_graph_cases() -> None:
+    cases = released_cases()
+    timeline_case = next(case for case in cases if case.artifact_kind == "research_timeline")
+    graph_case = next(case for case in cases if case.artifact_kind == "research_graph")
+    report_case = next(case for case in cases if case.artifact_kind == "research_report")
+
+    assert _prompt_for_case(timeline_case) == STRUCTURED_RELATION_JUDGE_SYSTEM_PROMPT
+    assert _prompt_for_case(graph_case) == STRUCTURED_RELATION_JUDGE_SYSTEM_PROMPT
+    assert _prompt_for_case(report_case) == JUDGE_SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize(

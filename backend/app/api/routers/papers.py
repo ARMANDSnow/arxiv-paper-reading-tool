@@ -22,12 +22,12 @@ from ...services.papers import (
     can_access_paper,
     list_catalog,
     queue_document_processing,
-    read_chunks,
     read_detail,
     register_uploaded_paper,
     resolve_pdf,
 )
 from ...services.remote_pdf import RemotePdfError, default_asset_store
+from ...repositories.paper_sections import get_paper_section, list_paper_sections
 from ..schemas import UploadVisibilityRequest
 
 
@@ -120,19 +120,32 @@ def paper_detail(paper_id: int, user: CurrentUser) -> dict[str, Any]:
     return detail
 
 
-@router.get("/{paper_id}/chunks")
-def paper_chunks(
-    paper_id: int,
-    user: CurrentUser,
-    limit: int = Query(default=20, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-) -> dict[str, Any]:
+@router.get("/{paper_id}/sections")
+def paper_sections(paper_id: int, user: CurrentUser) -> dict[str, Any]:
     with connect() as conn:
-        result = read_chunks(conn, paper_id, limit=limit, offset=offset, user_id=user.id)
-        if result is None:
-            raise HTTPException(status_code=404, detail="论文不存在")
-        items, total = result
-    return {"items": items, "count": len(items), "total": total}
+        if not can_access_paper(conn, paper_id, user.id):
+            raise HTTPException(status_code=404, detail="paper not found")
+        return {
+            "items": [
+                {
+                    "paper_id": int(section["paper_id"]),
+                    "section_id": str(section["section_id"]),
+                    "title": str(section["content"]).splitlines()[0][:240],
+                }
+                for section in list_paper_sections(conn, paper_id)
+            ]
+        }
+
+
+@router.get("/{paper_id}/sections/{section_id}")
+def paper_section(paper_id: int, section_id: str, user: CurrentUser) -> dict[str, Any]:
+    with connect() as conn:
+        if not can_access_paper(conn, paper_id, user.id):
+            raise HTTPException(status_code=404, detail="paper not found")
+        section = get_paper_section(conn, paper_id, section_id)
+    if section is None:
+        raise HTTPException(status_code=404, detail="section not found")
+    return section
 
 
 PDF_CACHE_CONTROL = "private, max-age=3600, must-revalidate"

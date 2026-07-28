@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 from uuid import uuid4
 
 from ..config import get_settings
 from ..repositories.uploads import paper_is_accessible
 from ..repositories.workspaces import workspace_context
-from .chat_parts import decode_parts, encode_parts, text_parts
+from .context_indexes import workspace_contains_accessible_paper
+from .agent_runtime import run_agent
+from .agent_tools import AgentToolContext, build_agent_tool_registry, skill_catalog
+from .chat_parts import decode_parts, encode_parts, text_parts, tool_call_part
 from .documents import estimate_tokens
 from .llm import LLMClient, LLMConfigurationError
 
@@ -16,15 +19,92 @@ from .llm import LLMClient, LLMConfigurationError
 DEFAULT_THREAD_TITLE = "\u65b0\u5bf9\u8bdd"
 
 
-SYSTEM_PROMPT = """你是单篇科研论文阅读助手。下面会提供论文的完整解析正文。
-只能依据论文正文和当前对话回答；如果论文没有提供所需信息，应明确说明。
-回答使用中文，涉及实验结果或关键结论时标注对应章节或页码（如果正文中可识别）。
-不要声称使用了外部搜索、知识库或未提供的论文。"""
-
 GENERAL_SYSTEM_PROMPT = """You are a rigorous, clear research assistant.
 Use only information supplied in the conversation and your own background knowledge.
-You do not have web search or external tools. Do not claim to call them.
+When tools are supplied, use them only through explicit tool calls and rely on their returned observations.
+Never claim to have used a tool that was not actually called.
 Answer in Chinese by default and state uncertainty when information is insufficient."""
+
+DEEP_RESEARCH_PROMPT = """This conversation uses the general Agent Runtime for paper research.
+Choose each next action from the current messages; there is no fixed workflow or required stage order.
+Use only the tools supplied in this model call. A tool error or empty result is an observation, not permission to invent evidence.
+Load a skill only when its specialized instructions are useful. Do not expose hidden chain-of-thought."""
+
+
+TIERED_PAPER_SYSTEM_PROMPT = """You are a rigorous paper-reading assistant.
+The paper's full text is never placed into the initial model context. First use read_paper_index (L2) to load the verified readable paper index. Only when the answer needs exact wording, method details, metrics, or results, use read_paper_section (L3) for one complete original Markdown section.
+Do not claim to have read the full paper or used a tool unless that actually happened. Answer in Chinese by default and identify relevant section IDs when relying on original text."""
+
+TIERED_WORKSPACE_PROMPT = """This conversation is bound to a Workspace with persistent tiered context.
+For questions about Workspace papers, first call read_workspace_index (L1). Then call read_paper_index (L2) for the selected paper, and only then call read_paper_section (L3) if original wording, method details, metrics, or results need verification.
+If an index reports not_ready or stale, state that the verified index is unavailable. Do not invent evidence or skip a tier."""
+
+
+def _build_tiered_model_messages(
+    conn: sqlite3.Connection,
+    run: dict[str, Any],
+) -> list[dict[str, Any]]:
+    settings = get_settings()
+    lineage = _lineage(conn, run["thread_id"], run["input_message_id"])
+    current = lineage[-1]
+    agent_mode = str(run.get("agent_mode") or "normal")
+
+    if run["paper_id"] is None:
+        system_prompt = GENERAL_SYSTEM_PROMPT
+        if agent_mode == "deep_research":
+            system_prompt += (
+                "\n\n"
+                + DEEP_RESEARCH_PROMPT
+                + "\nAvailable skills (load on demand): "
+                + json.dumps(skill_catalog(), ensure_ascii=False, separators=(",", ":"))
+            )
+        if run.get("workspace_id"):
+            system_prompt += "\n\n" + TIERED_WORKSPACE_PROMPT
+        immutable_tokens = (
+            estimate_tokens(system_prompt)
+            + estimate_tokens(str(current["content"]))
+            + settings.llm_max_output_tokens
+            + 512
+        )
+        if immutable_tokens >= settings.llm_context_window:
+            raise ValueError(
+                f"message exceeds model context: required={immutable_tokens}, context={settings.llm_context_window}"
+            )
+        history_budget = min(
+            int(run["message_token_limit"]),
+            settings.llm_context_window - immutable_tokens,
+        )
+        selected = _select_history(lineage[:-1], history_budget)
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        messages.extend(_provider_history(selected))
+        messages.append({"role": "user", "content": current["content"]})
+        return messages
+
+    document = conn.execute(
+        "SELECT status FROM paper_documents WHERE paper_id = ?",
+        (run["paper_id"],),
+    ).fetchone()
+    if document is None or document["status"] != "completed":
+        raise ValueError("paper document is not parsed")
+    immutable_tokens = (
+        estimate_tokens(TIERED_PAPER_SYSTEM_PROMPT)
+        + estimate_tokens(str(current["content"]))
+        + settings.llm_max_output_tokens
+        + 512
+    )
+    if immutable_tokens >= settings.llm_context_window:
+        raise ValueError(
+            f"paper chat prompt exceeds model context: context={settings.llm_context_window}"
+        )
+    history_budget = min(
+        int(run["message_token_limit"]),
+        settings.llm_context_window - immutable_tokens,
+    )
+    selected = _select_history(lineage[:-1], history_budget)
+    messages = [{"role": "system", "content": TIERED_PAPER_SYSTEM_PROMPT}]
+    messages.extend(_provider_history(selected))
+    messages.append({"role": "user", "content": current["content"]})
+    return messages
 
 
 def _message_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -41,12 +121,16 @@ def create_thread(
     title: str = DEFAULT_THREAD_TITLE,
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
-    if paper_id is not None and workspace_id is not None:
-        raise ValueError("paper chat cannot bind a workspace")
     if paper_id is not None and not paper_is_accessible(conn, paper_id, user_id):
         raise ValueError("paper not found")
+    if paper_id is not None and workspace_id is None:
+        raise ValueError("paper chat requires a workspace")
     if workspace_id is not None:
         workspace_context(conn, workspace_id, user_id)
+    if paper_id is not None and not workspace_contains_accessible_paper(
+        conn, workspace_id or "", user_id, paper_id
+    ):
+        raise ValueError("paper_not_in_context_scope")
     thread_id = f"thread_{uuid4().hex}"
     conn.execute(
         "INSERT INTO chat_threads (id, user_id, paper_id, workspace_id, title) VALUES (?, ?, ?, ?, ?)",
@@ -131,12 +215,16 @@ def update_thread_workspace(
     thread = get_thread(conn, thread_id, user_id)
     if thread is None:
         raise ValueError("thread not found")
-    if thread["paper_id"] is not None:
-        raise ValueError("paper chat cannot bind a workspace")
     if conn.execute("SELECT 1 FROM chat_messages WHERE thread_id = ? LIMIT 1", (thread_id,)).fetchone():
         raise ValueError("workspace is locked after the first message")
+    if thread["paper_id"] is not None and workspace_id is None:
+        raise ValueError("paper chat requires a workspace")
     if workspace_id is not None:
         workspace_context(conn, workspace_id, user_id)
+    if thread["paper_id"] is not None and not workspace_contains_accessible_paper(
+        conn, workspace_id or "", user_id, int(thread["paper_id"])
+    ):
+        raise ValueError("paper_not_in_context_scope")
     conn.execute(
         "UPDATE chat_threads SET workspace_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (workspace_id, thread_id),
@@ -215,6 +303,7 @@ def prepare_run(
     source_message_id: str | None,
     message_token_limit: int,
     operation: str = "append",
+    agent_mode: Literal["normal", "deep_research"] = "normal",
     user_id: int = 1,
 ) -> dict[str, Any]:
     thread = get_thread(conn, thread_id, user_id)
@@ -287,10 +376,17 @@ def prepare_run(
         settings = get_settings()
         conn.execute(
             """
-            INSERT INTO chat_runs (id, thread_id, input_message_id, output_message_id, model)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO chat_runs (id, thread_id, input_message_id, output_message_id, model, usage_json)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (run_id, thread_id, input_message_id, assistant_message_id, settings.llm_chat_model),
+            (
+                run_id,
+                thread_id,
+                input_message_id,
+                assistant_message_id,
+                settings.llm_chat_model,
+                json.dumps({"agent_mode": agent_mode}, separators=(",", ":")),
+            ),
         )
         generated_title = (
             _generated_thread_title(str(user_message.get("content", "")))
@@ -325,6 +421,7 @@ def prepare_run(
         "assistant_message_id": assistant_message_id,
         "message_token_limit": message_token_limit,
         "operation": operation,
+        "agent_mode": agent_mode,
     }
 
 
@@ -338,111 +435,73 @@ def _lineage(conn: sqlite3.Connection, thread_id: str, leaf_id: str) -> list[dic
         seen.add(current)
         row = conn.execute(
             """
-            SELECT id, parent_id, role, content FROM chat_messages
+            SELECT id, parent_id, role, content, content_parts_json FROM chat_messages
             WHERE id = ? AND thread_id = ?
             """,
             (current, thread_id),
         ).fetchone()
         if row is None:
             raise ValueError("message not found")
-        messages.append(dict(row))
+        item = dict(row)
+        item["content_parts"] = decode_parts(str(item.pop("content_parts_json", "[]")), str(item["content"]))
+        messages.append(item)
         current = row["parent_id"]
     messages.reverse()
     return messages
 
 
-def build_model_messages(conn: sqlite3.Connection, run: dict[str, Any]) -> list[dict[str, str]]:
-    settings = get_settings()
-    lineage = _lineage(conn, run["thread_id"], run["input_message_id"])
-    current = lineage[-1]
-
-    if run["paper_id"] is None:
-        system_prompt = GENERAL_SYSTEM_PROMPT
-        if run.get("workspace_id"):
-            context = workspace_context(conn, str(run["workspace_id"]), int(run["user_id"]))
-            item_lines = []
-            for item in context.get("items", [])[:40]:
-                title = str(item.get("title") or "Untitled item").strip()
-                abstract = str(item.get("abstract") or "").strip()
-                item_lines.append(f"- {title}" + (f": {abstract[:600]}" if abstract else ""))
-            source_label = "research project" if context.get("project_id") else "library folder"
-            system_prompt += (
-                f"\n\nWorkspace context is available in this conversation.\n"
-                f"Workspace name: {context['title']}\n"
-                f"Bound source type: {source_label}\n"
-                + (
-                    f"Workspace description: {context['description']}\n"
-                    if context.get("description")
-                    else ""
-                )
-                + "The item list below was supplied by the application. You may use it, but do not claim filesystem, database, network, or tool access. Do not say that the Workspace lacks content merely because its optional description is empty. Answer from the listed items and conversation; distinguish supplied evidence from your own background knowledge.\n"
-                + ("\n".join(item_lines) if item_lines else "No Workspace items were supplied for this turn.")
+def _provider_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    provider: list[dict[str, Any]] = []
+    for message in messages:
+        role = str(message["role"])
+        if role == "user":
+            provider.append({"role": "user", "content": str(message["content"])})
+            continue
+        if role != "assistant":
+            continue
+        for part in message.get("content_parts", []):
+            if not isinstance(part, dict) or part.get("type") != "tool-call" or "result" not in part:
+                continue
+            call_id = str(part["toolCallId"])
+            tool_name = str(part["toolName"])
+            args_text = str(part["argsText"])
+            provider.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": tool_name, "arguments": args_text},
+                        }
+                    ],
+                }
             )
-
-        immutable_tokens = (
-            estimate_tokens(system_prompt)
-            + estimate_tokens(current["content"])
-            + settings.llm_max_output_tokens
-            + 512
-        )
-        if immutable_tokens >= settings.llm_context_window:
-            raise ValueError(
-                f"message exceeds model context: required={immutable_tokens}, context={settings.llm_context_window}"
+            provider.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": tool_name,
+                    "content": json.dumps(part["result"], ensure_ascii=False, separators=(",", ":")),
+                }
             )
-        history_budget = min(run["message_token_limit"], settings.llm_context_window - immutable_tokens)
-        selected = _select_history(lineage[:-1], history_budget)
-        model_messages = [{"role": "system", "content": system_prompt}]
-        model_messages.extend(
-            {"role": item["role"], "content": item["content"]}
-            for item in selected
-            if item["role"] in {"user", "assistant"}
-        )
-        model_messages.append({"role": "user", "content": current["content"]})
-        return model_messages
+        content = str(message["content"]).strip()
+        if content:
+            provider.append({"role": "assistant", "content": content})
+    return provider
 
-    document = conn.execute(
-        """
-        SELECT content_markdown, token_count, status FROM paper_documents WHERE paper_id = ?
-        """,
-        (run["paper_id"],),
-    ).fetchone()
-    if document is None or document["status"] != "completed" or not document["content_markdown"]:
-        raise ValueError("paper document is not parsed")
 
-    immutable_tokens = (
-        estimate_tokens(SYSTEM_PROMPT)
-        + int(document["token_count"])
-        + estimate_tokens(current["content"])
-        + settings.llm_max_output_tokens
-        + 1024
-    )
-    if immutable_tokens >= settings.llm_context_window:
-        raise ValueError(
-            f"paper exceeds model context: paper={document['token_count']}, context={settings.llm_context_window}"
-        )
-    history_budget = min(run["message_token_limit"], settings.llm_context_window - immutable_tokens)
-    selected = _select_history(lineage[:-1], history_budget)
-
-    paper_prompt = (
-        "以下是当前论文的完整解析正文。正文开始：\n\n"
-        + document["content_markdown"]
-        + "\n\n正文结束。"
-    )
-    model_messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": paper_prompt},
-        {"role": "assistant", "content": "已读取论文完整正文，请继续提问。"},
-    ]
-    model_messages.extend({"role": item["role"], "content": item["content"]} for item in selected if item["role"] in {"user", "assistant"})
-    model_messages.append({"role": "user", "content": current["content"]})
-    return model_messages
+def build_model_messages(conn: sqlite3.Connection, run: dict[str, Any]) -> list[dict[str, Any]]:
+    return _build_tiered_model_messages(conn, run)
 
 
 def _select_history(messages: list[dict[str, Any]], token_budget: int) -> list[dict[str, Any]]:
     selected: list[dict[str, Any]] = []
     used = 0
     for message in reversed(messages):
-        cost = estimate_tokens(message["content"]) + 8
+        serialized_parts = json.dumps(message.get("content_parts", []), ensure_ascii=False)
+        cost = estimate_tokens(str(message["content"])) + estimate_tokens(serialized_parts) + 8
         if used + cost > token_budget:
             break
         selected.append(message)
@@ -456,6 +515,7 @@ def _update_running_output(
     run: dict[str, Any],
     *,
     content: str,
+    content_parts: list[dict[str, Any]],
 ) -> None:
     cursor = conn.execute(
         """
@@ -469,7 +529,7 @@ def _update_running_output(
         """,
         (
             content,
-            encode_parts(text_parts(content)),
+            encode_parts(content_parts),
             estimate_tokens(content),
             run["assistant_message_id"],
             run["thread_id"],
@@ -501,16 +561,63 @@ def _fail_running_output(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
 
 
 def stream_run(conn: sqlite3.Connection, run: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
-    accumulated = ""
+    content = ""
+    content_parts: list[dict[str, Any]] = []
+    part_indexes: dict[str, int] = {}
     completed = False
     try:
         messages = build_model_messages(conn, run)
+        context = AgentToolContext(
+            session_id=str(run["run_id"]),
+            user_id=int(run["user_id"]),
+            workspace_id=str(run["workspace_id"]) if run.get("workspace_id") else None,
+            paper_id=int(run["paper_id"]) if run.get("paper_id") is not None else None,
+        )
+        profile: Literal["normal", "deep_research"] = (
+            "deep_research" if run.get("agent_mode") == "deep_research" else "normal"
+        )
+        tools = build_agent_tool_registry(context, profile=profile)
         yield "run.started", {"run_id": run["run_id"], "message_id": run["assistant_message_id"]}
-        for delta in LLMClient().stream(messages):
-            accumulated += delta
-            _update_running_output(conn, run, content=accumulated)
-            conn.commit()
-            yield "text.delta", {"delta": delta}
+        stop_reason = "model_completed"
+        for event in run_agent(client=LLMClient(), messages=messages, tools=tools):
+            if event.kind == "tool_started":
+                part = tool_call_part(
+                    tool_call_id=str(event.data["tool_call_id"]),
+                    tool_name=str(event.data["tool_name"]),
+                    args=dict(event.data["args"]),
+                    args_text=str(event.data["args_text"]),
+                )
+                part_indexes[str(event.data["tool_call_id"])] = len(content_parts)
+                content_parts.append(part)
+                _update_running_output(conn, run, content=content, content_parts=content_parts)
+                conn.commit()
+                yield "tool.started", {"part": part}
+            elif event.kind == "tool_completed":
+                call_id = str(event.data["tool_call_id"])
+                part = tool_call_part(
+                    tool_call_id=call_id,
+                    tool_name=str(event.data["tool_name"]),
+                    args=dict(event.data["args"]),
+                    args_text=str(event.data["args_text"]),
+                    result=event.data["result"],
+                    is_error=bool(event.data["is_error"]),
+                    duration_ms=int(event.data["duration_ms"]),
+                )
+                index = part_indexes.get(call_id)
+                if index is None:
+                    part_indexes[call_id] = len(content_parts)
+                    content_parts.append(part)
+                else:
+                    content_parts[index] = part
+                _update_running_output(conn, run, content=content, content_parts=content_parts)
+                conn.commit()
+                yield "tool.completed", {"part": part}
+            elif event.kind == "final":
+                content = str(event.data["content"])
+                stop_reason = str(event.data["stop_reason"])
+                content_parts.append({"type": "text", "text": content})
+                _update_running_output(conn, run, content=content, content_parts=content_parts)
+                conn.commit()
         savepoint = "complete_chat_run"
         conn.execute(f"SAVEPOINT {savepoint}")
         try:
@@ -533,10 +640,25 @@ def stream_run(conn: sqlite3.Connection, run: dict[str, Any]) -> Iterator[tuple[
             )
             run_cursor = conn.execute(
                 """
-                UPDATE chat_runs SET status = 'complete', completed_at = CURRENT_TIMESTAMP
+                UPDATE chat_runs SET status = 'complete', usage_json = ?, completed_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND thread_id = ? AND output_message_id = ? AND status = 'running'
                 """,
-                (run["run_id"], run["thread_id"], run["assistant_message_id"]),
+                (
+                    json.dumps(
+                        {
+                            "agent_mode": profile,
+                            "stop_reason": stop_reason,
+                            "tool_schema_version": "agent-tools-v1",
+                            "system_prompt_version": "agent-runtime-v1",
+                            "loaded_skills": sorted(context.loaded_skills),
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                    run["run_id"],
+                    run["thread_id"],
+                    run["assistant_message_id"],
+                ),
             )
             if message_cursor.rowcount != 1 or run_cursor.rowcount != 1:
                 raise ValueError("run output message is not writable")
@@ -547,7 +669,12 @@ def stream_run(conn: sqlite3.Connection, run: dict[str, Any]) -> Iterator[tuple[
         conn.execute(f"RELEASE {savepoint}")
         conn.commit()
         completed = True
-        yield "message.completed", {"message_id": run["assistant_message_id"], "content": accumulated}
+        yield "message.completed", {
+            "message_id": run["assistant_message_id"],
+            "content": content,
+            "content_parts": content_parts,
+            "stop_reason": stop_reason,
+        }
     except LLMConfigurationError:
         _fail_running_output(conn, run)
         conn.execute(

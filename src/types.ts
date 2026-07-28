@@ -92,17 +92,63 @@ export type PaperDocument = {
   updated_at?: string;
 };
 
-export type PaperChunk = {
-  id: number;
+export type PaperSection = {
+  paper_id: number;
+  section_id: string;
+  content: string;
+};
+
+export type PaperIndexEvidence = {
+  entry_id: string;
+  topic: string;
   paper_id: number;
   source_hash: string;
-  chunk_index: number;
-  heading: string;
-  content: string;
-  char_start: number;
-  char_end: number;
-  token_count: number;
-  created_at: string;
+  section_id: string;
+  quote: string;
+  quote_start: number;
+  quote_end: number;
+  quote_hash: string;
+};
+
+export type PaperContextIndex = {
+  paper_id: number;
+  spec_version?: number;
+  source_hash?: string;
+  status: "completed" | "stale" | "failed" | "not_ready";
+  error?: string | null;
+  index_markdown?: string;
+  header?: Record<string, string>;
+  evidence?: PaperIndexEvidence[];
+  evidence_count?: number;
+  content_hash?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type WorkspacePaperIndexStatus = {
+  workspace_id: string;
+  paper_id: number;
+  source_hash?: string | null;
+  paper_index_content_hash?: string | null;
+  status: "completed" | "stale" | "failed";
+  error?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type WorkspaceContextIndex = {
+  workspace_id: string;
+  workspace_title?: string;
+  spec_version?: number;
+  workspace_fingerprint?: string;
+  status: "completed" | "stale" | "failed" | "not_ready";
+  error?: string | null;
+  index_markdown?: string;
+  content_hash?: string;
+  paper_count: number;
+  paper_indexes: WorkspacePaperIndexStatus[];
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type PaperSummary = {
@@ -145,7 +191,7 @@ export type ChatMessageRow = {
   id: string;
   parent_id?: string;
   source_message_id?: string;
-  role: "user" | "assistant" | "system";
+  role: "user" | "assistant" | "system" | "tool";
   content: string;
   content_parts: ChatContentPart[];
   status: "running" | "complete" | "failed";
@@ -153,20 +199,31 @@ export type ChatMessageRow = {
 };
 
 export type ChatTextPart = { type: "text"; text: string };
+export type ChatJsonValue = string | number | boolean | null | readonly ChatJsonValue[] | { readonly [key: string]: ChatJsonValue };
+export type ChatToolCallPart = {
+  type: "tool-call";
+  toolCallId: string;
+  toolName: string;
+  args: { readonly [key: string]: ChatJsonValue };
+  argsText: string;
+  result?: unknown;
+  isError?: boolean;
+  durationMs?: number;
+};
 export type ResearchRunDataPart = {
   type: "data";
   name: "research-run";
   data: { run_id: string };
 };
-export type ChatContentPart = ChatTextPart | ResearchRunDataPart;
+export type ChatContentPart = ChatTextPart | ChatToolCallPart | ResearchRunDataPart;
 
 export type ChatRouteMode = "auto" | "normal" | "deep_research";
 export type ChatRouteResponse =
   | { route: "normal_chat"; reason: "explicit" | "deterministic" | "model" }
   | {
-      route: "research_run";
+      route: "agent_chat";
       reason: "explicit" | "deterministic" | "model";
-      run: ResearchRun;
+      agent_mode: "deep_research";
     };
 
 export type ChatMessageRepository = {
@@ -206,8 +263,23 @@ export type ResearchStep = {
   attempt_count: number;
   max_attempts: number;
   output: Record<string, unknown>;
+  stage_id?: string;
+  stage_label?: string;
   started_at?: string | null;
   completed_at?: string | null;
+};
+
+export type ResearchWorkflowStage = {
+  id: string;
+  label: string;
+  step_keys: string[];
+};
+
+export type ResearchWorkflow = {
+  kind: "topic";
+  stages: ResearchWorkflowStage[];
+  step_count: number;
+  stage_count: number;
 };
 
 export type ResearchBudget = {
@@ -244,15 +316,14 @@ export type ResearchBrief = {
   schema_version: 1;
 };
 
-export type ChunkEvidenceRef = {
+export type SectionEvidenceRef = {
   evidence_id?: string | null;
-  chunk_id: number;
   paper_id: number;
   source_hash: string;
-  chunk_index: number;
-  char_start: number;
-  char_end: number;
-  heading: string;
+  section_id: string;
+  quote: string;
+  quote_start: number;
+  quote_end: number;
 };
 
 export type PaperBrief = {
@@ -269,7 +340,7 @@ export type PaperBrief = {
   key_findings: string[];
   limitations: string[];
   relevance: string;
-  evidence_ids: ChunkEvidenceRef[];
+  evidence_ids: SectionEvidenceRef[];
   source_hash: string;
   schema_version: 1;
 };
@@ -349,14 +420,14 @@ export type ResearchCitation = {
   status: ResearchCitationStatus;
   claim_id?: string;
   paper_id?: number;
-  chunk_id?: number;
   evidence_id?: string;
   source?: string;
   source_id?: string;
   source_hash?: string;
-  heading?: string;
-  char_start?: number;
-  char_end?: number;
+  section_id?: string;
+  quote?: string;
+  quote_start?: number;
+  quote_end?: number;
   quote_hash?: string;
   excerpt?: string | null;
   created_at?: string;
@@ -407,7 +478,7 @@ export type ResearchRunPaper = {
 
 export type ResearchToolCallSummary = {
   tool: string;
-  status: "completed" | "failed" | "reused";
+  status: "completed" | "failed" | "reused" | "degraded";
   attempt: number;
   summary: string;
   duration_ms: number;
@@ -447,6 +518,7 @@ export type ResearchRun = {
   started_at?: string | null;
   updated_at: string;
   completed_at?: string | null;
+  workflow?: ResearchWorkflow;
   steps?: ResearchStep[];
   decisions?: ResearchDecision[];
   latest_event_id?: number;
@@ -644,11 +716,10 @@ export type ProjectEvidenceItem = {
   status: ResearchCitationStatus;
   paper_id?: number | null;
   paper_title?: string | null;
-  heading?: string | null;
+  section_id?: string | null;
   excerpt?: string | null;
-  chunk_id?: number | null;
-  char_start?: number | null;
-  char_end?: number | null;
+  quote_start?: number | null;
+  quote_end?: number | null;
 };
 
 export type ProjectEntityEvidence = {
@@ -721,14 +792,10 @@ export type WikiSearchResult = {
   content: string;
   score: number;
   evidence_id?: string;
-  chunk_id?: number;
-  chunk_index?: number;
   paper_source?: string;
   source_type?: string;
   pdf_view_url?: string;
   source_hash?: string;
-  char_start?: number;
-  char_end?: number;
   token_count?: number;
 };
 

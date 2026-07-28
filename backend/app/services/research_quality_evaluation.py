@@ -13,7 +13,7 @@ from .llm import LLMClient, LLMConfigurationError, LLMServiceError
 
 
 EVALUATOR_VERSION: Literal["research-quality-evaluator-v1"] = "research-quality-evaluator-v1"
-PROMPT_VERSION: Literal["rag-entailment-judge-v1"] = "rag-entailment-judge-v1"
+PROMPT_VERSION: Literal["rag-entailment-judge-v4"] = "rag-entailment-judge-v4"
 DATASET_VERSION: Literal["rag-citation-entailment-v1"] = "rag-citation-entailment-v1"
 
 EntailmentLabel = Literal["supported", "contradicted", "insufficient"]
@@ -100,7 +100,7 @@ class EvaluationMetadata(StrictEvaluationModel):
     dataset_version: Literal["rag-citation-entailment-v1"]
     dataset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     evaluator_version: Literal["research-quality-evaluator-v1"]
-    prompt_version: Literal["rag-entailment-judge-v1"]
+    prompt_version: Literal["rag-entailment-judge-v4"]
     prompt_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     model_identifier: str = Field(min_length=1, max_length=200)
     evaluation_mode: EvaluationMode
@@ -172,10 +172,51 @@ class CompletionClient(Protocol):
 
 
 JUDGE_SYSTEM_PROMPT = (
-    "You are a strict three-way entailment judge for public research-paper evidence. "
+    "You are a strict three-way entailment judge for public research-paper evidence.\n"
     "Classify whether the evidence supports, contradicts, or is insufficient for the exact "
-    "fact statement. Do not use outside knowledge. Return exactly one JSON object and no "
-    "markdown. The object must satisfy this JSON Schema: "
+    "fact statement.\n"
+    "Use only the supplied evidence and locator; do not use outside knowledge.\n"
+    "If the evidence directly states the fact, or directly supports it through explicit metadata, "
+    "identity, timeline, graph relation, section heading, or citation relation named in the "
+    "evidence itself, label it as supported rather than insufficient.\n"
+    "Use insufficient only when the supplied evidence is genuinely missing a needed link, "
+    "ambiguous, or too weak to justify the exact statement.\n"
+    "Do not demand wording overlap if the same fact is clearly entailed by the provided evidence.\n"
+    "Examples:\n"
+    "1. If evidence says a paper was first submitted to arXiv in 2023, and the fact statement is "
+    "'This paper first appeared on arXiv in 2023', the correct label is supported.\n"
+    "2. If evidence says the corpus includes the public paper with arXiv identity 2309.15217, and "
+    "the fact statement is 'The graph includes RAGAS under arXiv identity 2309.15217', the correct "
+    "label is supported.\n"
+    "3. If evidence says a method improves retrieval grounding but says nothing about human-user "
+    "preference, and the fact statement is 'The paper proves users prefer the method', the correct "
+    "label is insufficient.\n"
+    "Return exactly one JSON object and no markdown. The object must satisfy this JSON Schema: "
+    + json.dumps(EntailmentJudgment.model_json_schema(), sort_keys=True, separators=(",", ":"))
+)
+
+STRUCTURED_RELATION_JUDGE_SYSTEM_PROMPT = (
+    "You are a strict three-way entailment judge for structured research artifacts such as "
+    "timelines and graphs.\n"
+    "Classify whether the evidence supports, contradicts, or is insufficient for the exact "
+    "fact statement.\n"
+    "Use only the supplied evidence and locator; do not use outside knowledge.\n"
+    "For timeline and graph facts, treat explicit metadata, paper identity, publication year, "
+    "membership in a named corpus, and stated graph/timeline relations as sufficient support "
+    "when they directly entail the fact statement.\n"
+    "Do not downgrade to insufficient merely because the evidence is metadata-style, relational, "
+    "or phrased differently from the fact statement.\n"
+    "Use insufficient only when the evidence is genuinely missing the key relation or leaves the "
+    "fact unresolved.\n"
+    "Examples:\n"
+    "1. If evidence says a paper was first submitted to arXiv in 2023, and the fact statement is "
+    "'This paper first appeared on arXiv in 2023', the correct label is supported.\n"
+    "2. If evidence says the corpus includes the public paper with arXiv identity 2309.15217, and "
+    "the fact statement is 'The graph includes RAGAS under arXiv identity 2309.15217', the correct "
+    "label is supported.\n"
+    "3. If evidence says one paper precedes another in a timeline, and the fact statement claims the "
+    "reverse order, the correct label is contradicted.\n"
+    "Return exactly one JSON object and no markdown. The object must satisfy this JSON Schema: "
     + json.dumps(EntailmentJudgment.model_json_schema(), sort_keys=True, separators=(",", ":"))
 )
 
@@ -193,6 +234,12 @@ def _canonical_json(value: Any) -> str:
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _prompt_for_case(case: GoldCase) -> str:
+    if case.artifact_kind in {"research_timeline", "research_graph"}:
+        return STRUCTURED_RELATION_JUDGE_SYSTEM_PROMPT
+    return JUDGE_SYSTEM_PROMPT
 
 
 def dataset_sha256(cases: Sequence[GoldCase]) -> str:
@@ -510,7 +557,7 @@ def generate_predictions(
         }
         try:
             raw = judge.complete(
-                JUDGE_SYSTEM_PROMPT,
+                _prompt_for_case(case),
                 _canonical_json(input_data),
                 json_mode=json_mode,
                 timeout_seconds=120,

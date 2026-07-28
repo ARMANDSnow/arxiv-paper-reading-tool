@@ -27,14 +27,13 @@ from .paper_tools import PaperToolbox
 from .remote_pdf import PaperPdfService, RemotePdfError
 from .research_contracts import (
     CandidatePaper,
-    ChunkEvidenceRef,
+    SectionEvidenceRef,
     ResearchStepError,
     ResearchWaitingInput,
     StrictResearchModel,
     ToolCallSummary,
     canonical_arxiv_id,
 )
-from .search import search_chunks
 from .sources.arxiv import fetch_arxiv_papers
 
 
@@ -147,37 +146,35 @@ class FetchDocumentOutput(ToolOutput):
 
 class ParseDocumentOutput(FetchDocumentOutput):
     status: Literal["completed"]
-    chunk_count: int = Field(ge=1)
+    section_count: int = Field(ge=1)
 
 
-class ChunkSearchInput(ToolInput):
-    query: str = Field(min_length=1, max_length=500)
+class SectionCatalogInput(ToolInput):
     paper_ids: list[int] = Field(min_length=1, max_length=12)
-    limit: int = Field(default=8, ge=1, le=12)
+    limit_per_paper: int = Field(default=12, ge=1, le=40)
 
 
-class ChunkSearchItem(ToolOutput):
-    ref_id: str
+class SectionCatalogItem(ToolOutput):
     paper_id: int
     paper_title: str
-    heading: str
-    snippet: str
-    score: float
+    section_id: str
+    preview: str
 
 
-class ChunkSearchOutput(ToolOutput):
-    items: list[ChunkSearchItem] = Field(default_factory=list, max_length=12)
-    count: int = Field(ge=0, le=12)
+class SectionCatalogOutput(ToolOutput):
+    items: list[SectionCatalogItem] = Field(default_factory=list, max_length=480)
+    count: int = Field(ge=0, le=480)
 
 
-class OpenEvidenceInput(ToolInput):
-    ref_id: str = Field(pattern=r"^chunk:[1-9][0-9]*$")
-    max_chars: int = Field(default=2_400, ge=200, le=4_000)
+class OpenSectionEvidenceInput(ToolInput):
+    paper_id: int = Field(ge=1)
+    section_id: str = Field(min_length=1, max_length=160)
+    quote: str = Field(min_length=1, max_length=12_000)
 
 
-class OpenEvidenceOutput(ToolOutput):
-    evidence: ChunkEvidenceRef
-    excerpt: str = Field(min_length=1, max_length=4_000)
+class OpenSectionEvidenceOutput(ToolOutput):
+    evidence: SectionEvidenceRef
+    excerpt: str = Field(min_length=1, max_length=12_000)
 
 
 class RetryPolicy(BaseModel):
@@ -194,6 +191,8 @@ class ToolContext:
     user_id: int
     worker_id: str
     lease_generation: int
+    workspace_id: str | None = None
+    workspace_paper_ids: set[int] | None = None
     search_refs: set[str] = field(default_factory=set)
 
 
@@ -350,12 +349,16 @@ class ToolRegistry:
 
 
 def _local_search(context: ToolContext, payload: LocalSearchInput) -> LocalSearchOutput:
+    search_limit = min(max(payload.limit, 20), 50) if context.workspace_paper_ids is not None else min(payload.limit, 20)
     with connect() as conn:
         result = PaperToolbox(conn, user_id=context.user_id).search_metadata(
             query=payload.query,
             category=payload.category,
-            limit=min(payload.limit, 20),
+            limit=search_limit,
         )
+    rows = result["items"]
+    if context.workspace_paper_ids is not None:
+        rows = [item for item in rows if int(item["paper_id"]) in context.workspace_paper_ids]
     items = [
         LocalPaper(
             paper_id=int(item["paper_id"]),
@@ -367,7 +370,7 @@ def _local_search(context: ToolContext, payload: LocalSearchInput) -> LocalSearc
             primary_category=str(item["category"]),
             published_at=str(item["published_at"]),
         )
-        for item in result["items"]
+        for item in rows[: payload.limit]
     ]
     return LocalSearchOutput(items=items, count=len(items))
 
@@ -552,58 +555,67 @@ def _parse_document(context: ToolContext, payload: PaperIdInput) -> ParseDocumen
             except Exception as exc:
                 raise ResearchStepError("document_parse_failed", "Docling 解析失败，仅保留安全错误摘要。") from exc
         count_row = conn.execute(
-            "SELECT COUNT(*) AS count FROM paper_chunks WHERE paper_id = ? AND source_hash = ?",
-            (payload.paper_id, source_hash),
+            "SELECT COUNT(*) AS count FROM paper_sections WHERE paper_id = ?",
+            (payload.paper_id,),
         ).fetchone()
         count = int(count_row["count"] if count_row else 0)
     if count < 1:
-        raise ResearchStepError("document_chunks_missing", "解析结果没有可检索正文片段。")
+        raise ResearchStepError("document_sections_missing", "解析结果没有可检索正文片段。")
     return ParseDocumentOutput(
         paper_id=payload.paper_id,
         source_hash=source_hash,
         reused=reused,
         status="completed",
-        chunk_count=count,
+        section_count=count,
     )
 
 
-def _chunk_search(context: ToolContext, payload: ChunkSearchInput) -> ChunkSearchOutput:
+def _list_sections(context: ToolContext, payload: SectionCatalogInput) -> SectionCatalogOutput:
     with connect() as conn:
         allowed = conn.execute(
             f"SELECT paper_id FROM research_run_papers WHERE run_id = ? AND paper_id IN ({','.join('?' for _ in payload.paper_ids)}) AND stage IN ('fulltext_ready', 'read', 'extracted')",
             (context.run_id, *payload.paper_ids),
         ).fetchall()
-        allowed_ids = {int(row["paper_id"]) for row in allowed if paper_is_accessible(conn, int(row["paper_id"]), context.user_id)}
+        allowed_ids = {
+            int(row["paper_id"])
+            for row in allowed
+            if paper_is_accessible(conn, int(row["paper_id"]), context.user_id)
+        }
         if allowed_ids != set(payload.paper_ids):
             raise ResearchNotFoundError("research paper not found")
-        results = search_chunks(
-            conn,
-            payload.query,
-            limit=payload.limit,
-            paper_ids=payload.paper_ids,
-            user_id=context.user_id,
-        )
-    items: list[ChunkSearchItem] = []
-    for result in results:
-        ref_id = f"chunk:{int(result['id'])}"
-        context.search_refs.add(ref_id)
-        items.append(
-            ChunkSearchItem(
-                ref_id=ref_id,
-                paper_id=int(result["paper_id"]),
-                paper_title=str(result["paper_title"]),
-                heading=str(result["section_title"]),
-                snippet=str(result["content"])[:420],
-                score=float(result["score"]),
-            )
-        )
-    return ChunkSearchOutput(items=items, count=len(items))
+        rows = conn.execute(
+            f"""
+            SELECT ps.paper_id, ps.section_id, ps.content, p.title
+            FROM paper_sections ps JOIN papers p ON p.id = ps.paper_id
+            WHERE ps.paper_id IN ({','.join('?' for _ in payload.paper_ids)})
+            ORDER BY ps.paper_id, ps.rowid
+            """,
+            tuple(payload.paper_ids),
+        ).fetchall()
+    per_paper: dict[int, int] = {}
+    items: list[SectionCatalogItem] = []
+    for row in rows:
+        paper_id = int(row["paper_id"])
+        count = per_paper.get(paper_id, 0)
+        if count >= payload.limit_per_paper:
+            continue
+        content = str(row["content"])
+        preview = content[:900].strip()
+        if not preview:
+            continue
+        per_paper[paper_id] = count + 1
+        items.append(SectionCatalogItem(
+            paper_id=paper_id,
+            paper_title=str(row["title"]),
+            section_id=str(row["section_id"]),
+            preview=preview,
+        ))
+    return SectionCatalogOutput(items=items, count=len(items))
 
 
-def _open_evidence(context: ToolContext, payload: OpenEvidenceInput) -> OpenEvidenceOutput:
-    if payload.ref_id not in context.search_refs:
-        raise ResearchStepError("evidence_not_whitelisted", "只能打开本步骤检索结果中的证据。")
-    chunk_id = int(payload.ref_id.split(":", 1)[1])
+def _open_section_evidence(
+    context: ToolContext, payload: OpenSectionEvidenceInput
+) -> OpenSectionEvidenceOutput:
     with connect() as conn:
         registered = register_opened_evidence(
             conn,
@@ -612,19 +624,20 @@ def _open_evidence(context: ToolContext, payload: OpenEvidenceInput) -> OpenEvid
             worker_id=context.worker_id,
             lease_generation=context.lease_generation,
             user_id=context.user_id,
-            chunk_id=chunk_id,
+            paper_id=payload.paper_id,
+            section_id=payload.section_id,
+            quote=payload.quote,
         )
-    evidence = ChunkEvidenceRef(
+    evidence = SectionEvidenceRef(
         evidence_id=str(registered["id"]),
-        chunk_id=chunk_id,
         paper_id=int(registered["paper_id"]),
         source_hash=str(registered["source_hash"]),
-        chunk_index=int(registered["chunk_index"]),
-        char_start=int(registered["char_start"]),
-        char_end=int(registered["char_end"]),
-        heading=str(registered["heading"]),
+        section_id=str(registered["section_id"]),
+        quote=str(registered["quote"]),
+        quote_start=int(registered["quote_start"]),
+        quote_end=int(registered["quote_end"]),
     )
-    return OpenEvidenceOutput(evidence=evidence, excerpt=str(registered["content"])[: payload.max_chars])
+    return OpenSectionEvidenceOutput(evidence=evidence, excerpt=str(registered["quote"]))
 
 
 def build_research_tool_registry() -> ToolRegistry:
@@ -634,9 +647,9 @@ def build_research_tool_registry() -> ToolRegistry:
         ToolDefinition("arxiv_search", ArxivSearchInput, ArxivSearchOutput, "run_owner", True, 20, RetryPolicy(max_attempts=2, backoff_seconds=0.25, retryable_error_codes=("tool_temporarily_unavailable", "tool_timeout")), True, False, lambda output: f"arXiv 检索返回 {output.count} 篇候选", ("tool_temporarily_unavailable", "tool_timeout"), "stable network codes; provider body discarded", _arxiv_search),
         ToolDefinition("deduplicated_import", ImportPapersInput, ImportPapersOutput, "run_owner", True, 20, RetryPolicy(max_attempts=1, backoff_seconds=0), False, False, lambda output: f"导入 {output.imported_count} 篇，复用 {output.reused_count} 篇", ("untrusted_upload_identity", "tool_permission_or_state"), "trusted source identity only", _import_papers),
         ToolDefinition("fetch_document", PaperIdInput, FetchDocumentOutput, "paper_access", True, 30, RetryPolicy(max_attempts=1, backoff_seconds=0), True, False, lambda output: f"论文 PDF {'已复用' if output.reused else '已获取'}", ("document_fetch_failed", "tool_timeout"), "asset hash only; local path discarded", _fetch_document),
-        ToolDefinition("parse_document", PaperIdInput, ParseDocumentOutput, "paper_access", True, 300, RetryPolicy(max_attempts=1, backoff_seconds=0), False, False, lambda output: f"论文正文 {'已复用' if output.reused else '已解析'}，{output.chunk_count} 个片段", ("document_parse_failed", "document_chunks_missing"), "Docling body/path discarded", _parse_document),
-        ToolDefinition("chunk_search", ChunkSearchInput, ChunkSearchOutput, "paper_access", True, 15, RetryPolicy(max_attempts=1, backoff_seconds=0), False, False, lambda output: f"正文检索返回 {output.count} 条可打开证据", ("tool_permission_or_state",), "bounded snippets only", _chunk_search),
-        ToolDefinition("open_evidence", OpenEvidenceInput, OpenEvidenceOutput, "paper_access", True, 10, RetryPolicy(max_attempts=1, backoff_seconds=0), False, False, lambda output: "已打开白名单内的正文证据", ("evidence_not_whitelisted",), "whitelisted current chunk only", _open_evidence),
+        ToolDefinition("parse_document", PaperIdInput, ParseDocumentOutput, "paper_access", True, 300, RetryPolicy(max_attempts=1, backoff_seconds=0), False, False, lambda output: f"论文正文 {'已复用' if output.reused else '已解析'}，{output.section_count} 个章节", ("document_parse_failed", "document_sections_missing"), "Docling body/path discarded", _parse_document),
+        ToolDefinition("list_paper_sections", SectionCatalogInput, SectionCatalogOutput, "paper_access", True, 15, RetryPolicy(max_attempts=1, backoff_seconds=0), False, False, lambda output: f"章节目录返回 {output.count} 项", ("tool_permission_or_state",), "section catalog only", _list_sections),
+        ToolDefinition("open_section_evidence", OpenSectionEvidenceInput, OpenSectionEvidenceOutput, "paper_access", True, 10, RetryPolicy(max_attempts=1, backoff_seconds=0), False, False, lambda output: "已打开章节中的精确引文", ("tool_permission_or_state",), "exact quote in an explicit section", _open_section_evidence),
     ]
     for definition in definitions:
         registry.register(definition)

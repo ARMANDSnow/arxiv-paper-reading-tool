@@ -1,9 +1,10 @@
 ﻿from __future__ import annotations
 
 import sqlite3
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
+from .context_indexes import mark_workspace_context_index_stale
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
@@ -16,7 +17,7 @@ def _workspace(conn: sqlite3.Connection, workspace_id: str, user_id: int) -> sql
     ).fetchone()
     if row is None:
         raise ValueError("workspace not found")
-    return row
+    return cast(sqlite3.Row, row)
 
 
 def list_workspaces(conn: sqlite3.Connection, user_id: int) -> list[dict[str, Any]]:
@@ -85,6 +86,7 @@ def create_workspace(
             """,
             (workspace_id, user_id, clean_title, description.strip(), project_id, folder_id),
         )
+        mark_workspace_context_index_stale(conn, workspace_id)
         conn.commit()
     except sqlite3.IntegrityError as exc:
         conn.rollback()
@@ -110,6 +112,7 @@ def update_workspace(
             "UPDATE workspaces SET title = ?, description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (next_title, next_description, workspace_id),
         )
+        mark_workspace_context_index_stale(conn, workspace_id)
         conn.commit()
     except sqlite3.IntegrityError as exc:
         conn.rollback()
@@ -128,10 +131,9 @@ def workspace_context(conn: sqlite3.Connection, workspace_id: str, user_id: int)
     if workspace["project_id"] is not None:
         items = conn.execute(
             """
-            SELECT i.item_type, i.run_id, i.paper_id, i.artifact_id, i.artifact_version, i.position,
-                   p.title, p.abstract
+            SELECT 'paper' AS item_type, i.paper_id, i.position, p.title, p.abstract
             FROM research_project_items i
-            LEFT JOIN papers p ON p.id = i.paper_id
+            JOIN papers p ON p.id = i.paper_id
             WHERE i.project_id = ?
             ORDER BY i.position, i.added_at
             """,

@@ -18,7 +18,6 @@ import { toast } from "sonner"
 import { useState, type ComponentType, type CSSProperties, type SVGProps } from "react"
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router"
 import { ThemeToggle } from "@/components/app/theme-toggle"
-import { TaskCenter } from "@/features/research/task-center"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -260,7 +259,6 @@ export function AppShell() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <TaskCenter />
             <Button asChild variant="outline" className="hidden h-11 sm:inline-flex">
               <Link to="/papers">检索论文</Link>
             </Button>

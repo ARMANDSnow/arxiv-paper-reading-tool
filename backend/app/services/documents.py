@@ -7,12 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ..repositories.papers import get_paper_record, replace_paper_chunks
+from ..repositories.paper_sections import replace_paper_sections
+from ..repositories.context_indexes import mark_paper_context_indexes_stale
+from ..repositories.papers import get_paper_record
 from ..repositories.uploads import paper_is_accessible
-from .fulltext import chunk_markdown
 from .asset_store import AssetStore
+from .paper_sections import extract_paper_sections
 from .remote_pdf import ensure_local_pdf
-from .text_utils import deterministic_embedding
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,10 +34,17 @@ def estimate_tokens(text: str) -> int:
 
 
 def extract_pdf_document(path: Path | str) -> ParsedPaperDocument:
-    from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
-    from docling.datamodel.base_models import InputFormat
-    from docling.datamodel.pipeline_options import PdfPipelineOptions
-    from docling.document_converter import DocumentConverter, PdfFormatOption
+    try:
+        from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
+        from docling.datamodel.base_models import InputFormat
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".")[0] == "docling":
+            raise RuntimeError(
+                "Docling 未安装；请先运行 `pip install -r backend/requirements.txt`。"
+            ) from exc
+        raise
 
     pipeline_options = PdfPipelineOptions(do_ocr=False)
     converter = DocumentConverter(
@@ -98,12 +106,9 @@ def commit_parsed_document(
 ) -> dict[str, Any]:
     if before_write is not None:
         before_write()
-    chunks = chunk_markdown(parsed.content_markdown)
-    for chunk in chunks:
-        chunk["embedding_json"] = json.dumps(
-            deterministic_embedding(str(chunk["content"])),
-            ensure_ascii=False,
-        )
+    sections = extract_paper_sections(parsed.content_markdown)
+    if not sections:
+        raise RuntimeError("parsed document has no readable sections")
     if before_write is not None:
         before_write()
     conn.execute("BEGIN IMMEDIATE")
@@ -136,7 +141,8 @@ def commit_parsed_document(
         )
         if cursor.rowcount == 0:
             raise RuntimeError("paper document row disappeared during parsing")
-        replace_paper_chunks(conn, paper_id, source_hash, chunks, commit=False)
+        replace_paper_sections(conn, paper_id, sections, commit=False)
+        mark_paper_context_indexes_stale(conn, paper_id)
         conn.commit()
     except Exception:
         conn.rollback()

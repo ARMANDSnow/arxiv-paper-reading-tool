@@ -30,9 +30,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
   useAddNoteMutation,
+  useBuildPaperContextIndexMutation,
   useFavoriteMutation,
   useGeneratePaperSummaryMutation,
-  usePaperChunksQuery,
+  usePaperContextIndexQuery,
+  usePaperSectionsQuery,
   usePaperQuery,
   useParsePaperDocumentMutation,
   useResearchProjectBacklinksQuery,
@@ -48,12 +50,14 @@ export function PaperDetailPage() {
   const { paperId = "" } = useParams()
   const [searchParams] = useSearchParams()
   const id = Number(paperId)
-  const evidenceChunkId = Number(searchParams.get("chunk"))
-  const hasEvidenceTarget = Number.isInteger(evidenceChunkId) && evidenceChunkId > 0
+  const evidenceSectionId = searchParams.get("section") ?? ""
+  const hasEvidenceTarget = Boolean(evidenceSectionId)
   const paperQuery = usePaperQuery(id)
   const projectBacklinks = useResearchProjectBacklinksQuery({ item_type: "paper", paper_id: id }, Number.isInteger(id) && id > 0)
-  const chunksQuery = usePaperChunksQuery(id, paperQuery.data?.preparation.status === "ready")
+  const sectionsQuery = usePaperSectionsQuery(id, paperQuery.data?.preparation.status === "ready")
+  const paperIndexQuery = usePaperContextIndexQuery(id, paperQuery.data?.preparation.status === "ready")
   const favoriteMutation = useFavoriteMutation()
+  const buildPaperIndexMutation = useBuildPaperContextIndexMutation(id)
   const parseMutation = useParsePaperDocumentMutation()
   const summaryMutation = useGeneratePaperSummaryMutation()
   const addNoteMutation = useAddNoteMutation()
@@ -64,17 +68,17 @@ export function PaperDetailPage() {
   const [note, setNote] = useState("")
   const [comment, setComment] = useState("")
   const paper = paperQuery.data
-  const evidenceChunk = chunksQuery.data?.find((chunk) => chunk.id === evidenceChunkId)
+  const evidenceSection = sectionsQuery.data?.find((section) => section.section_id === evidenceSectionId)
 
   useEffect(() => {
-    if (!hasEvidenceTarget || !evidenceChunk) return
+    if (!hasEvidenceTarget || !evidenceSection) return
     setWorkspaceTab("source")
     setSourceView("text")
     requestAnimationFrame(() => {
       evidenceRef.current?.scrollIntoView({ block: "center" })
       evidenceRef.current?.focus()
     })
-  }, [evidenceChunk, hasEvidenceTarget])
+  }, [evidenceSection, hasEvidenceTarget])
 
   const currentSummary = useMemo(
     () => paper?.summaries?.find((summary) => Boolean(summary.is_active)) ?? paper?.summaries?.[0],
@@ -90,6 +94,7 @@ export function PaperDetailPage() {
   const preparationActive = ["queued", "download", "parse", "index", "retry_wait"].includes(paper.preparation.status)
   const pdfUrl = paper.pdf.view_url
   const busy = favoriteMutation.isPending || parseMutation.isPending || summaryMutation.isPending || addNoteMutation.isPending
+  const paperIndex = paperIndexQuery.data
 
   const onParse = async () => {
     try {
@@ -115,6 +120,15 @@ export function PaperDetailPage() {
       toast.success(paper.is_favorite ? "已取消收藏。" : "已收藏论文。")
     } catch {
       toast.error("收藏状态更新失败。")
+    }
+  }
+
+  const onBuildPaperIndex = async () => {
+    try {
+      await buildPaperIndexMutation.mutateAsync()
+      toast.success("L2 论文索引已构建")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "论文索引构建失败")
     }
   }
 
@@ -167,11 +181,41 @@ export function PaperDetailPage() {
             <Button className="min-h-11" onClick={onSummary} disabled={busy || !documentReady}>
               {summaryMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}{currentSummary ? "重新生成概要" : "生成概要"}
             </Button>
+            <Button variant={paperIndex?.status === "completed" ? "outline" : "secondary"} className="min-h-11" onClick={onBuildPaperIndex} disabled={busy || !documentReady || buildPaperIndexMutation.isPending}>
+              {buildPaperIndexMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <FileText className="size-4" />}
+              {paperIndex?.status === "completed" ? "重建 L2 索引" : "构建 L2 索引"}
+            </Button>
             {paper.pdf.download_url ? <Button asChild variant="outline" size="icon" className="size-11"><a href={paper.pdf.download_url} aria-label="下载 PDF"><Download className="size-4" /></a></Button> : null}
             {paper.source_url ? <Button asChild variant="outline" size="icon" className="size-11"><a href={paper.source_url} target="_blank" rel="noreferrer" aria-label="来源页面"><ExternalLink className="size-4" /></a></Button> : null}
           </div>
         </CardContent>
       </Card>
+
+      {documentReady ? (
+        <Card>
+          <CardContent className="grid gap-2 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-semibold">分级上下文索引</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {paperIndex?.status === "completed"
+                    ? `L2 已验证：${paperIndex.evidence_count ?? 0} 条索引条目，可在 Chat 中按需定位到 L3 原文章节。`
+                    : paperIndex?.status === "stale"
+                      ? "L2 索引已过期，请重建后再用于分级上下文。"
+                      : "尚未构建 L2 论文索引。构建后会生成可读的 *.index.md 及其章节证据侧车。"}
+                </p>
+              </div>
+              {paperIndex?.status === "completed" ? <Badge variant="secondary" className="rounded-full">L2 ready</Badge> : <Badge variant="outline" className="rounded-full">{paperIndex?.status ?? "not ready"}</Badge>}
+            </div>
+            {paperIndex?.index_markdown ? (
+              <details className="text-sm">
+                <summary className="cursor-pointer select-none text-muted-foreground">查看 {paper.title}.index.md</summary>
+                <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 text-xs leading-5">{paperIndex.index_markdown}</pre>
+              </details>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>所属研究项目：</span>{projectBacklinks.isLoading ? <span>正在读取…</span> : (projectBacklinks.data ?? []).length ? projectBacklinks.data?.map((item) => <Button key={item.project_id} asChild variant="link" className="h-auto min-h-11 px-1"><Link to={`/library/projects/${item.project_id}`}>{item.project_title}</Link></Button>) : <span>尚未加入</span>}</div>
 
@@ -195,7 +239,7 @@ export function PaperDetailPage() {
                 </div> : null}
               </div>
               <TabsContent value="source" className="mt-0 min-h-0 flex-1 overflow-auto p-0">
-                {workspaceTab === "source" && sourceView === "pdf" && pdfUrl ? <iframe title={paper.title} src={pdfUrl} className="h-[720px] w-full bg-muted" /> : documentReady ? <div className="p-5">{hasEvidenceTarget ? chunksQuery.isLoading ? <p className="mb-4 text-sm text-muted-foreground" aria-live="polite">正在定位 Citation Evidence…</p> : chunksQuery.isError ? <p className="mb-4 text-sm text-destructive" role="alert">Evidence 定位失败；未用全文缓存伪装定位结果。</p> : evidenceChunk ? <section ref={evidenceRef} tabIndex={-1} className="mb-5 min-w-0 rounded-xl border border-primary/35 bg-primary/5 p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Citation Evidence 定位" role="status"><p className="text-xs font-semibold text-primary">Citation Evidence · Chunk {evidenceChunk.id}</p><h2 className="mt-1 break-words text-sm font-semibold [overflow-wrap:anywhere]">{evidenceChunk.heading || "未命名章节"}</h2><p className="mt-1 text-xs text-muted-foreground">字符 {evidenceChunk.char_start}–{evidenceChunk.char_end}</p><blockquote className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 [overflow-wrap:anywhere]"><mark className="rounded bg-[var(--status-waiting-bg)] px-0.5 text-foreground">{evidenceChunk.content}</mark></blockquote></section> : <p className="mb-4 text-sm text-destructive" role="alert">当前论文与 source hash 下不存在该 Evidence Chunk。</p> : null}<MarkdownBlock content={paper.document?.content_markdown ?? ""} className="max-w-none" /></div> : <AppEmptyState title={paper.preparation.status === "failed" ? "全文加工失败" : paper.preparation.status === "not_queued" ? "暂无可用全文" : "全文正在后台准备"} description={paper.preparation.status === "failed" ? "可点击顶部按钮重试。" : paper.preparation.status === "not_queued" ? paper.pdf.source_available ? "尚未加入加工队列，可点击顶部按钮开始。" : "当前论文没有可用 PDF 来源。" : "导入后会自动下载、解析并建立索引，无需停留在本页。"} />}
+                {workspaceTab === "source" && sourceView === "pdf" && pdfUrl ? <iframe title={paper.title} src={pdfUrl} className="h-[720px] w-full bg-muted" /> : documentReady ? <div className="p-5">{hasEvidenceTarget ? sectionsQuery.isLoading ? <p className="mb-4 text-sm text-muted-foreground" aria-live="polite">正在定位 Citation Evidence…</p> : sectionsQuery.isError ? <p className="mb-4 text-sm text-destructive" role="alert">Evidence 定位失败；未用全文缓存伪装定位结果。</p> : evidenceSection ? <section ref={evidenceRef} tabIndex={-1} className="mb-5 min-w-0 rounded-xl border border-primary/35 bg-primary/5 p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Citation Evidence 定位" role="status"><p className="text-xs font-semibold text-primary">Citation Evidence · Section {evidenceSection.section_id}</p><h2 className="mt-1 break-words text-sm font-semibold [overflow-wrap:anywhere]">{evidenceSection.section_id}</h2><blockquote className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 [overflow-wrap:anywhere]"><mark className="rounded bg-[var(--status-waiting-bg)] px-0.5 text-foreground">{evidenceSection.content}</mark></blockquote></section> : <p className="mb-4 text-sm text-destructive" role="alert">当前论文中不存在该 Evidence Section。</p> : null}<MarkdownBlock content={paper.document?.content_markdown ?? ""} className="max-w-none" /></div> : <AppEmptyState title={paper.preparation.status === "failed" ? "全文加工失败" : paper.preparation.status === "not_queued" ? "暂无可用全文" : "全文正在后台准备"} description={paper.preparation.status === "failed" ? "可点击顶部按钮重试。" : paper.preparation.status === "not_queued" ? paper.pdf.source_available ? "尚未加入加工队列，可点击顶部按钮开始。" : "当前论文没有可用 PDF 来源。" : "导入后会自动下载、解析并建立索引，无需停留在本页。"} />}
               </TabsContent>
               <TabsContent value="summary" className="mt-0 min-h-0 flex-1 overflow-auto p-5">
                 {currentSummary ? <div className="grid gap-4"><div className="text-xs text-muted-foreground">{currentSummary.model} · {formatLocalDateTime(currentSummary.created_at)}</div><MarkdownBlock content={currentSummary.content} className="max-w-none" /></div> : <AppEmptyState title="还没有全文概要" description={documentReady ? "点击顶部“生成概要”。" : "请先完成论文全文解析。"} />}

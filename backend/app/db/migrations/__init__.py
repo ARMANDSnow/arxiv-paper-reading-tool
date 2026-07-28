@@ -1,4 +1,4 @@
-from .runner import Migration, MigrationError, apply_migrations
+﻿from .runner import Migration, MigrationError, apply_migrations
 from .v3 import MIGRATION as V3_MIGRATION
 from .v4 import MIGRATION as V4_MIGRATION
 from .v5 import MIGRATION as V5_MIGRATION
@@ -8,6 +8,10 @@ from .v8 import MIGRATION as V8_MIGRATION
 from .v9 import MIGRATION as V9_MIGRATION
 from .v10 import MIGRATION as V10_MIGRATION
 from .v11 import MIGRATION as V11_MIGRATION
+from .v12 import MIGRATION as V12_MIGRATION
+from .v13 import MIGRATION as V13_MIGRATION
+from .v14 import MIGRATION as V14_MIGRATION
+from .v15 import MIGRATION as V15_MIGRATION
 
 __all__ = [
     "Migration",
@@ -21,5 +25,9 @@ __all__ = [
     "V9_MIGRATION",
     "V10_MIGRATION",
     "V11_MIGRATION",
+    "V12_MIGRATION",
+    "V13_MIGRATION",
+    "V14_MIGRATION",
+    "V15_MIGRATION",
     "apply_migrations",
 ]

@@ -32,9 +32,9 @@ export function CitationEvidenceInspector({ projectId, artifactVersion, entityKi
             <article key={citation.citation_id} className="min-w-0 rounded-xl border p-3">
               <div className="flex min-w-0 items-center gap-2"><Quote className="size-4 shrink-0 text-primary" /><strong className="min-w-0 flex-1 break-words text-sm">引用 {citation.citation_label?.match(/\d+/)?.[0] ?? index + 1}</strong><Badge variant="outline">{statusLabel[citation.status]}</Badge></div>
               {citation.status === "valid" ? <>
-                <p className="mt-2 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{citation.paper_title ? `《${citation.paper_title}》` : "论文"}{citation.heading ? ` · ${citation.heading}` : ""}</p>
+                <p className="mt-2 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{citation.paper_title ? `《${citation.paper_title}》` : "论文"}{citation.section_id ? ` · ${citation.section_id}` : ""}</p>
                 {citation.excerpt ? <blockquote className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-3 text-sm leading-6 [overflow-wrap:anywhere]">{citation.excerpt}</blockquote> : null}
-                {citation.paper_id && citation.chunk_id ? <Button asChild variant="link" className="mt-2 h-auto min-h-11 px-0"><Link to={`/papers/${citation.paper_id}?chunk=${citation.chunk_id}&start=${citation.char_start ?? ""}&end=${citation.char_end ?? ""}&project=${projectId}`}>在论文中定位<ExternalLink className="size-4" /></Link></Button> : null}
+                {citation.paper_id && citation.section_id ? <Button asChild variant="link" className="mt-2 h-auto min-h-11 px-0"><Link to={`/papers/${citation.paper_id}?section=${encodeURIComponent(citation.section_id)}&project=${projectId}`}>在论文中定位<ExternalLink className="size-4" /></Link></Button> : null}
               </> : <p className="mt-2 text-sm text-muted-foreground">该引用不再返回事实文本，请重新分析项目。</p>}
             </article>
           )) : null}

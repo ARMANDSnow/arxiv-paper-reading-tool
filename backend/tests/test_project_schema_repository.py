@@ -13,6 +13,10 @@ from backend.app.db.migrations import (
     V6_MIGRATION,
     V7_MIGRATION,
     V8_MIGRATION,
+    V10_MIGRATION,
+    V11_MIGRATION,
+    V12_MIGRATION,
+    V13_MIGRATION,
     apply_migrations,
 )
 from backend.app.db.migrations.runner import Migration
@@ -86,7 +90,7 @@ def _signature(conn: sqlite3.Connection, table: str) -> tuple[list[tuple[object,
     )
 
 
-def test_v9_fresh_v8_and_v2_match_and_migration_rolls_back() -> None:
+def test_v13_fresh_v8_and_v2_match_and_migration_rolls_back() -> None:
     fresh = sqlite3.connect(":memory:")
     fresh.row_factory = sqlite3.Row
     fresh.execute("PRAGMA foreign_keys = ON")
@@ -94,7 +98,11 @@ def test_v9_fresh_v8_and_v2_match_and_migration_rolls_back() -> None:
 
     from_v8 = _legacy_v2()
     _to_v8(from_v8)
-    assert apply_migrations(from_v8, [V9_MIGRATION], target_version=9) == [9]
+    assert apply_migrations(
+        from_v8,
+        [V9_MIGRATION, V10_MIGRATION, V11_MIGRATION, V12_MIGRATION, V13_MIGRATION],
+        target_version=13,
+    ) == [9, 10, 11, 12, 13]
 
     from_v2 = _legacy_v2()
     assert apply_migrations(
@@ -107,9 +115,13 @@ def test_v9_fresh_v8_and_v2_match_and_migration_rolls_back() -> None:
             V7_MIGRATION,
             V8_MIGRATION,
             V9_MIGRATION,
+            V10_MIGRATION,
+            V11_MIGRATION,
+            V12_MIGRATION,
+            V13_MIGRATION,
         ],
-        target_version=9,
-    ) == [3, 4, 5, 6, 7, 8, 9]
+        target_version=13,
+    ) == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 
     for table in (
         "research_projects",
@@ -125,6 +137,11 @@ def test_v9_fresh_v8_and_v2_match_and_migration_rolls_back() -> None:
         "research_model_calls",
         "research_evidence",
         "research_run_papers",
+        "paper_sections",
+        "workspace_context_specs",
+        "paper_context_indexes",
+        "workspace_paper_indexes",
+        "workspace_context_indexes",
     ):
         assert _signature(from_v8, table) == _signature(fresh, table)
         assert _signature(from_v2, table) == _signature(fresh, table)

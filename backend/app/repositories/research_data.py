@@ -317,45 +317,53 @@ def _validate_paper_artifact(
     ):
         raise ResearchConflictError("paper brief identity or source hash is stale")
     for evidence in brief.evidence_ids:
-        if evidence.paper_id != paper_id or evidence.source_hash != expected_hash or evidence.evidence_id is None:
+        if (
+            evidence.paper_id != paper_id
+            or evidence.source_hash != expected_hash
+            or evidence.evidence_id is None
+        ):
             raise ResearchConflictError("paper brief evidence identity is stale or out of scope")
-        chunk = conn.execute(
-            """
-            SELECT id, heading, char_start, char_end, content FROM paper_chunks
-            WHERE id = ? AND paper_id = ? AND source_hash = ? AND chunk_index = ?
-              AND char_start = ? AND char_end = ?
-            """,
-            (
-                evidence.chunk_id,
-                paper_id,
-                expected_hash,
-                evidence.chunk_index,
-                evidence.char_start,
-                evidence.char_end,
-            ),
+        section = conn.execute(
+            "SELECT content FROM paper_sections WHERE paper_id = ? AND section_id = ?",
+            (paper_id, evidence.section_id),
         ).fetchone()
-        if chunk is None or str(chunk["heading"]) != evidence.heading:
-            raise ResearchConflictError("paper brief evidence is stale or out of scope")
+        if section is None:
+            raise ResearchConflictError("paper brief section is stale or out of scope")
+        content_text = str(section["content"])
+        if (
+            evidence.quote_start < 0
+            or evidence.quote_end < evidence.quote_start
+            or content_text[evidence.quote_start : evidence.quote_end] != evidence.quote
+        ):
+            raise ResearchConflictError("paper brief quote does not match its section")
         opened = conn.execute(
             """
-            SELECT source_hash, heading, char_start, char_end, quote_hash, status FROM research_evidence
-            WHERE id = ? AND run_id = ? AND paper_id = ? AND chunk_id = ?
-              AND source_hash = ? AND heading = ? AND char_start = ? AND char_end = ?
+            SELECT *
+            FROM research_evidence
+            WHERE id = ? AND run_id = ? AND paper_id = ? AND source_hash = ?
+              AND section_id = ? AND quote_start = ? AND quote_end = ?
             """,
             (
-                evidence.evidence_id, run_id, paper_id, evidence.chunk_id,
-                expected_hash, evidence.heading, evidence.char_start, evidence.char_end,
+                evidence.evidence_id,
+                run_id,
+                paper_id,
+                expected_hash,
+                evidence.section_id,
+                evidence.quote_start,
+                evidence.quote_end,
             ),
         ).fetchone()
         if (
             opened is None
             or str(opened["status"]) != "valid"
-            or str(opened["source_hash"]) != expected_hash
-            or str(opened["heading"]) != str(chunk["heading"])
-            or int(opened["char_start"]) != int(chunk["char_start"])
-            or int(opened["char_end"]) != int(chunk["char_end"])
-            or str(opened["quote_hash"]) != hashlib.sha256(str(chunk["content"]).encode("utf-8")).hexdigest()
+            or str(opened["quote"]) != evidence.quote
+            or str(opened["quote_hash"])
+            != hashlib.sha256(evidence.quote.encode("utf-8")).hexdigest()
         ):
+            raise ResearchConflictError("paper brief evidence was not opened for this run")
+        from .research_citations import _evidence_status
+
+        if _evidence_status(conn, opened, user_id) != "valid":
             raise ResearchConflictError("paper brief evidence was not opened for this run")
 
 
@@ -782,16 +790,16 @@ def upsert_run_paper(
                 "SELECT source_hash, status FROM paper_documents WHERE paper_id = ?",
                 (paper_id,),
             ).fetchone()
-            chunk = conn.execute(
-                "SELECT 1 FROM paper_chunks WHERE paper_id = ? AND source_hash = ? LIMIT 1",
-                (paper_id, source_hash),
+            section = conn.execute(
+                "SELECT 1 FROM paper_sections WHERE paper_id = ? LIMIT 1",
+                (paper_id,),
             ).fetchone()
             if (
                 str(paper["asset_id"] or "").removeprefix("sha256:") != source_hash
                 or document is None
                 or str(document["status"]) != "completed"
                 or str(document["source_hash"] or "") != source_hash
-                or chunk is None
+                or section is None
             ):
                 raise ResearchConflictError("research paper document hash is stale")
         existing = conn.execute(

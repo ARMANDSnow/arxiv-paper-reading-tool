@@ -59,7 +59,7 @@ export function PaperChat({ paperId, enabled }: { paperId: number; enabled: bool
       {!enabled ? (
         <div className="m-auto grid max-w-sm gap-2 p-6 text-center">
           <strong>请先完成论文全文解析</strong>
-          <span className="text-sm leading-6 text-muted-foreground">Chat 不会使用摘要代替正文。解析完成后，论文全文会始终加入上下文。</span>
+          <span className="text-sm leading-6 text-muted-foreground">解析完成后，Chat 会按需读取 L2 论文索引，再在需要核对时读取 L3 原文章节；不会默认注入论文全文。</span>
         </div>
       ) : loading ? (
         <div className="m-auto inline-flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />加载对话</div>
@@ -68,7 +68,7 @@ export function PaperChat({ paperId, enabled }: { paperId: number; enabled: bool
           key={selected.id}
           thread={selected}
           emptyTitle="围绕当前论文开始提问"
-          emptyDescription="论文完整解析正文会随每个问题发送，历史消息最多保留 12,000 tokens。"
+          emptyDescription="先加载 L2 论文索引，再按需加载 L3 原文章节；回答下方会展示实际读取的上下文层级。"
           placeholder="针对这篇论文提问…"
         />
       ) : null}

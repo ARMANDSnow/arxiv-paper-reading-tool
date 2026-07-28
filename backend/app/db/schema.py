@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Any
 
 from .connection import connect
 from .migrations import (
@@ -15,18 +14,18 @@ from .migrations import (
     V9_MIGRATION,
     V10_MIGRATION,
     V11_MIGRATION,
+    V12_MIGRATION,
+    V13_MIGRATION,
+    V14_MIGRATION,
+    V15_MIGRATION,
     apply_migrations,
 )
-from .migrations.v5 import RESEARCH_SCHEMA_SQL
-from .migrations.v7 import RESEARCH_DATA_SCHEMA_SQL
-from .migrations.v8 import migrate_v7_to_v8
-from .migrations.v9 import migrate_v8_to_v9
-from .migrations.v10 import migrate_v9_to_v10
-from .migrations.v11 import migrate_v10_to_v11
+from .migrations.v10 import PAPER_PROCESSING_SCHEMA_SQL
+from .migrations.v14 import create_fresh_task3_schema
+from .migrations.v15 import create_fresh_project_collection_schema
 
 
-PAPER_CHUNKS_FTS_TABLE = "paper_chunks_fts"
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 15
 
 
 class IncompatibleSchemaError(RuntimeError):
@@ -67,191 +66,6 @@ def _index_signature(conn: sqlite3.Connection, table: str) -> dict[str, tuple[in
     return result
 
 
-def _assert_research_data_schema(conn: sqlite3.Connection) -> None:
-    artifact_rows = conn.execute("PRAGMA table_info(research_artifacts)").fetchall()
-    paper_rows = conn.execute("PRAGMA table_info(research_run_papers)").fetchall()
-    artifact_specs = {
-        str(row[1]): (str(row[2]).upper(), int(row[3]), int(row[5])) for row in artifact_rows
-    }
-    paper_specs = {
-        str(row[1]): (str(row[2]).upper(), int(row[3]), int(row[5])) for row in paper_rows
-    }
-    expected_artifact = {
-        "id": ("TEXT", 0, 1),
-        "run_id": ("TEXT", 1, 0),
-        "project_id": ("TEXT", 0, 0),
-        "paper_id": ("INTEGER", 0, 0),
-        "artifact_type": ("TEXT", 1, 0),
-        "schema_version": ("INTEGER", 1, 0),
-        "source_step_id": ("TEXT", 1, 0),
-        "version": ("INTEGER", 1, 0),
-        "status": ("TEXT", 1, 0),
-        "content_json": ("TEXT", 1, 0),
-        "source_hash": ("TEXT", 0, 0),
-        "input_snapshot_json": ("TEXT", 1, 0),
-        "dependency_snapshot_json": ("TEXT", 1, 0),
-        "snapshot_hash": ("TEXT", 0, 0),
-        "idempotency_key": ("TEXT", 1, 0),
-        "content_hash": ("TEXT", 1, 0),
-        "created_at": ("TEXT", 1, 0),
-        "updated_at": ("TEXT", 1, 0),
-    }
-    expected_paper = {
-        "run_id": ("TEXT", 1, 1),
-        "paper_id": ("INTEGER", 1, 2),
-        "source_step_id": ("TEXT", 0, 0),
-        "stage": ("TEXT", 1, 0),
-        "rank": ("INTEGER", 0, 0),
-        "score": ("REAL", 0, 0),
-        "inclusion_reason": ("TEXT", 0, 0),
-        "exclusion_reason": ("TEXT", 0, 0),
-        "source": ("TEXT", 1, 0),
-        "source_id": ("TEXT", 1, 0),
-        "source_hash": ("TEXT", 0, 0),
-        "created_at": ("TEXT", 1, 0),
-        "updated_at": ("TEXT", 1, 0),
-    }
-    artifact_fks = {
-        (str(row[3]), str(row[2]), str(row[4]), str(row[6]).upper())
-        for row in conn.execute("PRAGMA foreign_key_list(research_artifacts)").fetchall()
-    }
-    paper_fks = {
-        (str(row[3]), str(row[2]), str(row[4]), str(row[6]).upper())
-        for row in conn.execute("PRAGMA foreign_key_list(research_run_papers)").fetchall()
-    }
-    artifact_indexes = _index_signature(conn, "research_artifacts")
-    paper_indexes = _index_signature(conn, "research_run_papers")
-    artifact_sql = _table_sql(conn, "research_artifacts")
-    paper_sql = _table_sql(conn, "research_run_papers")
-    if (
-        artifact_specs != expected_artifact
-        or paper_specs != expected_paper
-        or not {
-            ("run_id", "research_runs", "id", "CASCADE"),
-            ("project_id", "research_projects", "id", "RESTRICT"),
-            ("paper_id", "papers", "id", "CASCADE"),
-            ("source_step_id", "research_steps", "id", "CASCADE"),
-        }.issubset(artifact_fks)
-        or not {
-            ("run_id", "research_runs", "id", "CASCADE"),
-            ("paper_id", "papers", "id", "CASCADE"),
-            ("source_step_id", "research_steps", "id", "SET NULL"),
-        }.issubset(paper_fks)
-        or artifact_indexes.get("idx_research_artifacts_run_type") != (
-            0,
-            ("run_id", "artifact_type", "version"),
-        )
-        or artifact_indexes.get("idx_research_artifacts_paper") != (
-            0,
-            ("paper_id", "artifact_type", "version"),
-        )
-        or artifact_indexes.get("idx_research_artifacts_project_type") != (
-            0,
-            ("project_id", "artifact_type", "version"),
-        )
-        or artifact_indexes.get("idx_research_artifacts_project_version") != (
-            1,
-            ("project_id", "artifact_type", "version"),
-        )
-        or paper_indexes.get("idx_research_run_papers_stage") != (
-            0,
-            ("run_id", "stage", "rank", "paper_id"),
-        )
-        or paper_indexes.get("idx_research_run_papers_source") != (
-            0,
-            ("source", "source_id", "source_hash"),
-        )
-        or "unique(run_id, artifact_type, version)" not in artifact_sql
-        or "unique(run_id, idempotency_key)" not in artifact_sql
-        or "check(json_valid(content_json))" not in artifact_sql
-        or "'research_landscape_plan', 'topic_clusters', 'research_timeline', 'research_graph', 'project_analysis_validation'" not in artifact_sql
-        or "check(schema_version >= 1)" not in artifact_sql
-        or "check(version >= 1)" not in artifact_sql
-        or "check(status in ('draft', 'completed', 'failed', 'stale'))" not in artifact_sql
-        or "check(artifact_type != 'paper_brief' or ( paper_id is not null and length(trim(coalesce(source_hash, ''))) = 64 ))" not in artifact_sql
-        or "check(json_valid(input_snapshot_json))" not in artifact_sql
-        or "check(json_valid(dependency_snapshot_json))" not in artifact_sql
-        or "snapshot_hash is not null" not in artifact_sql
-        or "primary key(run_id, paper_id)" not in paper_sql
-        or "unique(run_id, source, source_id)" not in paper_sql
-        or "'candidate', 'selected', 'excluded', 'fulltext_ready', 'read', 'extracted'"
-        not in paper_sql
-        or "check(rank is null or rank > 0)" not in paper_sql
-        or "check(score is null or (score >= 0 and score <= 1))" not in paper_sql
-        or "check(stage != 'excluded' or length(trim(coalesce(exclusion_reason, ''))) > 0)" not in paper_sql
-        or "check(stage not in ('selected', 'fulltext_ready', 'read', 'extracted') or length(trim(coalesce(inclusion_reason, ''))) > 0)" not in paper_sql
-        or "check(stage not in ('fulltext_ready', 'read', 'extracted') or (length(trim(coalesce(source_hash, ''))) = 64 and source_hash not glob '*[^0-9a-f]*'))" not in paper_sql
-    ):
-        raise IncompatibleSchemaError(
-            f"Database topic research schema does not match version {SCHEMA_VERSION}; "
-            f"rebuild it with: {_schema_reset_command(conn)}"
-        )
-
-
-def _assert_citation_schema(conn: sqlite3.Connection) -> None:
-    model_calls = {str(row[1]): (str(row[2]).upper(), int(row[3]), int(row[5])) for row in conn.execute("PRAGMA table_info(research_model_calls)").fetchall()}
-    evidence = {str(row[1]): (str(row[2]).upper(), int(row[3]), int(row[5])) for row in conn.execute("PRAGMA table_info(research_evidence)").fetchall()}
-    citations = {str(row[1]): (str(row[2]).upper(), int(row[3]), int(row[5])) for row in conn.execute("PRAGMA table_info(research_citations)").fetchall()}
-    expected_evidence = {
-        "id": ("TEXT", 0, 1), "run_id": ("TEXT", 1, 0), "opened_by_step_id": ("TEXT", 1, 0),
-        "paper_id": ("INTEGER", 1, 0), "chunk_id": ("INTEGER", 1, 0), "source": ("TEXT", 1, 0),
-        "source_id": ("TEXT", 1, 0), "source_hash": ("TEXT", 1, 0), "heading": ("TEXT", 1, 0),
-        "char_start": ("INTEGER", 1, 0), "char_end": ("INTEGER", 1, 0), "quote_hash": ("TEXT", 1, 0),
-        "status": ("TEXT", 1, 0), "created_at": ("TEXT", 1, 0), "updated_at": ("TEXT", 1, 0),
-    }
-    expected_model_calls = {
-        "id": ("TEXT", 0, 1), "run_id": ("TEXT", 1, 0), "step_id": ("TEXT", 1, 0),
-        "idempotency_key": ("TEXT", 1, 0), "model_name": ("TEXT", 1, 0), "input_hash": ("TEXT", 1, 0),
-        "status": ("TEXT", 1, 0), "result_json": ("TEXT", 0, 0), "created_at": ("TEXT", 1, 0),
-        "updated_at": ("TEXT", 1, 0),
-    }
-    expected_citations = {
-        "id": ("TEXT", 0, 1), "run_id": ("TEXT", 1, 0), "artifact_id": ("TEXT", 1, 0),
-        "artifact_version": ("INTEGER", 1, 0), "citation_key": ("TEXT", 1, 0), "claim_id": ("TEXT", 1, 0),
-        "paper_id": ("INTEGER", 1, 0), "chunk_id": ("INTEGER", 1, 0), "evidence_id": ("TEXT", 1, 0),
-        "source": ("TEXT", 1, 0), "source_id": ("TEXT", 1, 0), "source_hash": ("TEXT", 1, 0),
-        "heading": ("TEXT", 1, 0), "char_start": ("INTEGER", 1, 0), "char_end": ("INTEGER", 1, 0),
-        "quote_hash": ("TEXT", 1, 0), "status": ("TEXT", 1, 0), "created_at": ("TEXT", 1, 0),
-        "updated_at": ("TEXT", 1, 0),
-    }
-    evidence_indexes = _index_signature(conn, "research_evidence")
-    citation_indexes = _index_signature(conn, "research_citations")
-    evidence_sql = _table_sql(conn, "research_evidence")
-    citation_sql = _table_sql(conn, "research_citations")
-    evidence_fks = {(str(row[3]), str(row[2]), str(row[4]), str(row[6]).upper()) for row in conn.execute("PRAGMA foreign_key_list(research_evidence)")}
-    citation_fks = {(str(row[3]), str(row[2]), str(row[4]), str(row[6]).upper()) for row in conn.execute("PRAGMA foreign_key_list(research_citations)")}
-    model_call_fks = {(str(row[3]), str(row[2]), str(row[4]), str(row[6]).upper()) for row in conn.execute("PRAGMA foreign_key_list(research_model_calls)")}
-    model_call_sql = _table_sql(conn, "research_model_calls")
-    if (
-        model_calls != expected_model_calls
-        or evidence != expected_evidence or citations != expected_citations
-        or not {("run_id", "research_runs", "id", "CASCADE"), ("step_id", "research_steps", "id", "CASCADE")}.issubset(model_call_fks)
-        or not {("run_id", "research_runs", "id", "CASCADE"), ("opened_by_step_id", "research_steps", "id", "CASCADE"), ("paper_id", "papers", "id", "RESTRICT")}.issubset(evidence_fks)
-        or not {("run_id", "research_runs", "id", "CASCADE"), ("artifact_id", "research_artifacts", "id", "CASCADE"), ("paper_id", "papers", "id", "RESTRICT"), ("evidence_id", "research_evidence", "id", "RESTRICT")}.issubset(citation_fks)
-        or evidence_indexes.get("idx_research_evidence_run_paper") != (0, ("run_id", "paper_id", "source_hash", "chunk_id"))
-        or citation_indexes.get("idx_research_citations_run_status") != (0, ("run_id", "status", "citation_key"))
-        or citation_indexes.get("idx_research_citations_evidence") != (0, ("evidence_id", "artifact_id", "artifact_version"))
-        or "unique(run_id, chunk_id, source_hash, char_start, char_end)" not in evidence_sql
-        or "unique(artifact_id, artifact_version, citation_key)" not in citation_sql
-        or "length(source_hash) = 64 and source_hash not glob '*[^0-9a-f]*'" not in evidence_sql
-        or "length(quote_hash) = 64 and quote_hash not glob '*[^0-9a-f]*'" not in evidence_sql
-        or "check(char_start >= 0)" not in evidence_sql or "check(char_end >= char_start)" not in evidence_sql
-        or "length(source_hash) = 64 and source_hash not glob '*[^0-9a-f]*'" not in citation_sql
-        or "length(quote_hash) = 64 and quote_hash not glob '*[^0-9a-f]*'" not in citation_sql
-        or "check(char_start >= 0)" not in citation_sql or "check(char_end >= char_start)" not in citation_sql
-        or "check(artifact_version >= 1)" not in citation_sql or "check(length(trim(citation_key)) > 0)" not in citation_sql
-        or "status in ('valid', 'stale', 'inaccessible', 'invalid')" not in evidence_sql
-        or "status in ('valid', 'stale', 'inaccessible', 'invalid')" not in citation_sql
-        or "unique(run_id, idempotency_key)" not in model_call_sql
-        or "check(length(input_hash) = 64)" not in model_call_sql
-        or "check(result_json is null or json_valid(result_json))" not in model_call_sql
-        or "status in ('started', 'completed', 'failed', 'ambiguous')" not in model_call_sql
-    ):
-        raise IncompatibleSchemaError(
-            f"Database citation schema does not match version {SCHEMA_VERSION}; rebuild it with: {_schema_reset_command(conn)}"
-        )
-
-
 def _column_signature(conn: sqlite3.Connection, table: str) -> dict[str, tuple[str, int, int]]:
     return {
         str(row[1]): (str(row[2]).upper(), int(row[3]), int(row[5]))
@@ -266,12 +80,11 @@ def _foreign_key_signature(conn: sqlite3.Connection, table: str) -> set[tuple[st
     }
 
 
-def _assert_project_schema(conn: sqlite3.Connection) -> None:
+def _assert_project_collection_schema(conn: sqlite3.Connection) -> None:
     projects = _column_signature(conn, "research_projects")
     items = _column_signature(conn, "research_project_items")
-    dependencies = _column_signature(conn, "research_artifact_dependencies")
-    citation_refs = _column_signature(conn, "research_project_citation_refs")
-    runs = _column_signature(conn, "research_runs")
+    project_fks = _foreign_key_signature(conn, "research_projects")
+    item_fks = _foreign_key_signature(conn, "research_project_items")
     expected_projects = {
         "id": ("TEXT", 0, 1),
         "owner_user_id": ("INTEGER", 1, 0),
@@ -285,108 +98,186 @@ def _assert_project_schema(conn: sqlite3.Connection) -> None:
     expected_items = {
         "id": ("TEXT", 0, 1),
         "project_id": ("TEXT", 1, 0),
-        "item_type": ("TEXT", 1, 0),
-        "run_id": ("TEXT", 0, 0),
-        "paper_id": ("INTEGER", 0, 0),
-        "artifact_id": ("TEXT", 0, 0),
-        "artifact_version": ("INTEGER", 0, 0),
-        "source_hash_snapshot": ("TEXT", 1, 0),
+        "paper_id": ("INTEGER", 1, 0),
         "position": ("INTEGER", 1, 0),
         "added_at": ("TEXT", 1, 0),
         "updated_at": ("TEXT", 1, 0),
     }
-    expected_dependencies = {
-        "id": ("TEXT", 0, 1),
-        "artifact_id": ("TEXT", 1, 0),
-        "dependency_type": ("TEXT", 1, 0),
-        "dependency_key": ("TEXT", 1, 0),
-        "project_item_id": ("TEXT", 0, 0),
-        "upstream_artifact_id": ("TEXT", 0, 0),
-        "upstream_artifact_version": ("INTEGER", 0, 0),
-        "citation_id": ("TEXT", 0, 0),
-        "evidence_id": ("TEXT", 0, 0),
-        "paper_id": ("INTEGER", 0, 0),
-        "source_hash_snapshot": ("TEXT", 0, 0),
-        "dependency_hash": ("TEXT", 1, 0),
-        "created_at": ("TEXT", 1, 0),
-    }
-    expected_refs = {
-        "id": ("TEXT", 0, 1),
-        "project_id": ("TEXT", 1, 0),
-        "analysis_run_id": ("TEXT", 1, 0),
-        "citation_key": ("TEXT", 1, 0),
-        "reference_type": ("TEXT", 1, 0),
-        "citation_id": ("TEXT", 0, 0),
-        "evidence_id": ("TEXT", 0, 0),
-        "paper_id": ("INTEGER", 1, 0),
-        "source_hash_snapshot": ("TEXT", 1, 0),
-        "created_at": ("TEXT", 1, 0),
-        "updated_at": ("TEXT", 1, 0),
-    }
-    project_fks = _foreign_key_signature(conn, "research_projects")
-    item_fks = _foreign_key_signature(conn, "research_project_items")
-    dependency_fks = _foreign_key_signature(conn, "research_artifact_dependencies")
-    ref_fks = _foreign_key_signature(conn, "research_project_citation_refs")
-    run_fks = _foreign_key_signature(conn, "research_runs")
-    project_indexes = _index_signature(conn, "research_projects")
-    item_indexes = _index_signature(conn, "research_project_items")
-    run_indexes = _index_signature(conn, "research_runs")
-    project_sql = _table_sql(conn, "research_projects")
-    item_sql = _table_sql(conn, "research_project_items")
-    dependency_sql = _table_sql(conn, "research_artifact_dependencies")
-    ref_sql = _table_sql(conn, "research_project_citation_refs")
-    run_sql = _table_sql(conn, "research_runs")
     if (
         projects != expected_projects
         or items != expected_items
-        or dependencies != expected_dependencies
-        or citation_refs != expected_refs
-        or runs.get("project_id") != ("TEXT", 0, 0)
-        or runs.get("project_revision") != ("INTEGER", 0, 0)
-        or runs.get("input_fingerprint") != ("TEXT", 0, 0)
         or ("owner_user_id", "users", "id", "CASCADE") not in project_fks
         or not {
             ("project_id", "research_projects", "id", "CASCADE"),
-            ("run_id", "research_runs", "id", "RESTRICT"),
-            ("paper_id", "papers", "id", "RESTRICT"),
-            ("artifact_id", "research_artifacts", "id", "RESTRICT"),
+            ("paper_id", "papers", "id", "CASCADE"),
         }.issubset(item_fks)
-        or not {
-            ("artifact_id", "research_artifacts", "id", "CASCADE"),
-            ("upstream_artifact_id", "research_artifacts", "id", "RESTRICT"),
-            ("citation_id", "research_citations", "id", "RESTRICT"),
-            ("evidence_id", "research_evidence", "id", "RESTRICT"),
-            ("paper_id", "papers", "id", "RESTRICT"),
-        }.issubset(dependency_fks)
-        or not {
-            ("project_id", "research_projects", "id", "CASCADE"),
-            ("analysis_run_id", "research_runs", "id", "CASCADE"),
-            ("citation_id", "research_citations", "id", "RESTRICT"),
-            ("evidence_id", "research_evidence", "id", "RESTRICT"),
-            ("paper_id", "papers", "id", "RESTRICT"),
-        }.issubset(ref_fks)
-        or ("project_id", "research_projects", "id", "RESTRICT") not in run_fks
-        or project_indexes.get("idx_research_projects_owner_status")
-        != (0, ("owner_user_id", "status", "updated_at"))
-        or item_indexes.get("idx_project_items_unique_run") != (1, ("project_id", "run_id"))
-        or item_indexes.get("idx_project_items_unique_paper") != (1, ("project_id", "paper_id"))
-        or item_indexes.get("idx_project_items_unique_report")
-        != (1, ("project_id", "artifact_id", "artifact_version"))
-        or run_indexes.get("idx_research_runs_one_active_project") != (1, ("project_id",))
-        or "length(trim(title)) between 1 and 200" not in project_sql
-        or "status in ('active', 'archived')" not in project_sql
-        or "item_type in ('run', 'paper', 'research_report')" not in item_sql
-        or "item_type = 'research_report'" not in item_sql
-        or "dependency_type = 'citation'" not in dependency_sql
-        or "unique(artifact_id, dependency_type, dependency_key)" not in dependency_sql
-        or "reference_type in ('citation', 'evidence')" not in ref_sql
-        or "unique(analysis_run_id, citation_key)" not in ref_sql
-        or "mode in ('harness', 'topic', 'paper', 'project')" not in run_sql
-        or "mode = 'project' and project_id is not null" not in run_sql
-        or "project_revision is not null and input_fingerprint is not null" not in run_sql
     ):
         raise IncompatibleSchemaError(
-            f"Database project schema does not match version {SCHEMA_VERSION}; "
+            f"Database project collection schema does not match version {SCHEMA_VERSION}; "
+            f"rebuild it with: {_schema_reset_command(conn)}"
+        )
+
+
+def _assert_context_index_schema(conn: sqlite3.Connection) -> None:
+    specs = _column_signature(conn, "workspace_context_specs")
+    workspace_papers = _column_signature(conn, "workspace_paper_indexes")
+    workspace_indexes = _column_signature(conn, "workspace_context_indexes")
+    evidence = _column_signature(conn, "section_evidence")
+    snapshots = _column_signature(conn, "chat_context_snapshots")
+    verifications = _column_signature(conn, "chat_claim_verifications")
+    build_jobs = _column_signature(conn, "workspace_build_jobs")
+    paper_tasks = _column_signature(conn, "workspace_paper_index_tasks")
+    specs_fks = _foreign_key_signature(conn, "workspace_context_specs")
+    workspace_paper_fks = _foreign_key_signature(conn, "workspace_paper_indexes")
+    index_fks = _foreign_key_signature(conn, "workspace_context_indexes")
+    evidence_fks = _foreign_key_signature(conn, "section_evidence")
+    snapshot_fks = _foreign_key_signature(conn, "chat_context_snapshots")
+    verification_fks = _foreign_key_signature(conn, "chat_claim_verifications")
+    build_job_fks = _foreign_key_signature(conn, "workspace_build_jobs")
+    paper_task_fks = _foreign_key_signature(conn, "workspace_paper_index_tasks")
+    expected_specs = {
+        "workspace_id": ("TEXT", 0, 1),
+        "spec_version": ("INTEGER", 1, 0),
+        "spec_json": ("TEXT", 1, 0),
+        "content_hash": ("TEXT", 1, 0),
+        "status": ("TEXT", 1, 0),
+        "created_at": ("TEXT", 1, 0),
+        "updated_at": ("TEXT", 1, 0),
+    }
+    expected_workspace_papers = {
+        "workspace_id": ("TEXT", 1, 1),
+        "paper_id": ("INTEGER", 1, 2),
+        "spec_version": ("INTEGER", 1, 0),
+        "spec_hash": ("TEXT", 1, 0),
+        "source_hash": ("TEXT", 1, 0),
+        "raw_markdown": ("TEXT", 1, 0),
+        "index_markdown": ("TEXT", 1, 0),
+        "header_json": ("TEXT", 1, 0),
+        "evidence_json": ("TEXT", 1, 0),
+        "content_hash": ("TEXT", 1, 0),
+        "status": ("TEXT", 1, 0),
+        "error": ("TEXT", 0, 0),
+        "created_at": ("TEXT", 1, 0),
+        "updated_at": ("TEXT", 1, 0),
+    }
+    expected_workspace_indexes = {
+        "workspace_id": ("TEXT", 0, 1),
+        "spec_version": ("INTEGER", 1, 0),
+        "spec_hash": ("TEXT", 1, 0),
+        "workspace_fingerprint": ("TEXT", 1, 0),
+        "index_markdown": ("TEXT", 1, 0),
+        "content_hash": ("TEXT", 1, 0),
+        "status": ("TEXT", 1, 0),
+        "error": ("TEXT", 0, 0),
+        "created_at": ("TEXT", 1, 0),
+        "updated_at": ("TEXT", 1, 0),
+    }
+    expected_evidence = {
+        "id": ("TEXT", 0, 1),
+        "paper_id": ("INTEGER", 1, 0),
+        "source_hash": ("TEXT", 1, 0),
+        "section_id": ("TEXT", 1, 0),
+        "quote": ("TEXT", 1, 0),
+        "quote_start": ("INTEGER", 1, 0),
+        "quote_end": ("INTEGER", 1, 0),
+        "quote_hash": ("TEXT", 1, 0),
+        "created_at": ("TEXT", 1, 0),
+        "updated_at": ("TEXT", 1, 0),
+    }
+    expected_snapshots = {
+        "id": ("TEXT", 0, 1),
+        "thread_id": ("TEXT", 1, 0),
+        "schema_version": ("INTEGER", 1, 0),
+        "snapshot_json": ("TEXT", 1, 0),
+        "content_hash": ("TEXT", 1, 0),
+        "covered_through_message_id": ("TEXT", 1, 0),
+        "status": ("TEXT", 1, 0),
+        "created_at": ("TEXT", 1, 0),
+        "updated_at": ("TEXT", 1, 0),
+    }
+    expected_verifications = {
+        "id": ("TEXT", 0, 1),
+        "thread_id": ("TEXT", 1, 0),
+        "message_id": ("TEXT", 0, 0),
+        "claim_text": ("TEXT", 1, 0),
+        "evidence_json": ("TEXT", 1, 0),
+        "locator_status": ("TEXT", 1, 0),
+        "semantic_status": ("TEXT", 1, 0),
+        "status": ("TEXT", 1, 0),
+        "created_at": ("TEXT", 1, 0),
+        "updated_at": ("TEXT", 1, 0),
+    }
+    expected_build_jobs = {
+        "id": ("TEXT", 0, 1),
+        "workspace_id": ("TEXT", 1, 0),
+        "requested_by_user_id": ("INTEGER", 1, 0),
+        "input_fingerprint": ("TEXT", 1, 0),
+        "status": ("TEXT", 1, 0),
+        "phase": ("TEXT", 1, 0),
+        "attempt_count": ("INTEGER", 1, 0),
+        "max_attempts": ("INTEGER", 1, 0),
+        "next_attempt_at": ("TEXT", 1, 0),
+        "lease_owner": ("TEXT", 0, 0),
+        "lease_generation": ("INTEGER", 1, 0),
+        "lease_expires_at": ("TEXT", 0, 0),
+        "heartbeat_at": ("TEXT", 0, 0),
+        "error_code": ("TEXT", 0, 0),
+        "error_message": ("TEXT", 0, 0),
+        "created_at": ("TEXT", 1, 0),
+        "started_at": ("TEXT", 0, 0),
+        "updated_at": ("TEXT", 1, 0),
+        "completed_at": ("TEXT", 0, 0),
+    }
+    expected_paper_tasks = {
+        "id": ("TEXT", 0, 1),
+        "job_id": ("TEXT", 1, 0),
+        "workspace_id": ("TEXT", 1, 0),
+        "paper_id": ("INTEGER", 1, 0),
+        "source_hash": ("TEXT", 0, 0),
+        "status": ("TEXT", 1, 0),
+        "attempt_count": ("INTEGER", 1, 0),
+        "max_attempts": ("INTEGER", 1, 0),
+        "error": ("TEXT", 0, 0),
+        "created_at": ("TEXT", 1, 0),
+        "updated_at": ("TEXT", 1, 0),
+        "completed_at": ("TEXT", 0, 0),
+    }
+    if (
+        specs != expected_specs
+        or workspace_papers != expected_workspace_papers
+        or workspace_indexes != expected_workspace_indexes
+        or evidence != expected_evidence
+        or snapshots != expected_snapshots
+        or verifications != expected_verifications
+        or build_jobs != expected_build_jobs
+        or paper_tasks != expected_paper_tasks
+        or ("workspace_id", "workspaces", "id", "CASCADE") not in specs_fks
+        or not {
+            ("workspace_id", "workspaces", "id", "CASCADE"),
+            ("paper_id", "papers", "id", "CASCADE"),
+        }.issubset(workspace_paper_fks)
+        or ("workspace_id", "workspaces", "id", "CASCADE") not in index_fks
+        or ("paper_id", "papers", "id", "RESTRICT") not in evidence_fks
+        or not {
+            ("thread_id", "chat_threads", "id", "CASCADE"),
+            ("covered_through_message_id", "chat_messages", "id", "CASCADE"),
+        }.issubset(snapshot_fks)
+        or not {
+            ("thread_id", "chat_threads", "id", "CASCADE"),
+            ("message_id", "chat_messages", "id", "SET NULL"),
+        }.issubset(verification_fks)
+        or not {
+            ("workspace_id", "workspaces", "id", "CASCADE"),
+            ("requested_by_user_id", "users", "id", "CASCADE"),
+        }.issubset(build_job_fks)
+        or not {
+            ("job_id", "workspace_build_jobs", "id", "CASCADE"),
+            ("workspace_id", "workspaces", "id", "CASCADE"),
+            ("paper_id", "papers", "id", "CASCADE"),
+        }.issubset(paper_task_fks)
+    ):
+        raise IncompatibleSchemaError(
+            f"Database tiered context schema does not match version {SCHEMA_VERSION}; "
             f"rebuild it with: {_schema_reset_command(conn)}"
         )
 
@@ -428,18 +319,6 @@ def _assert_schema_compatible(conn: sqlite3.Connection) -> None:
     chat_message_column_rows = conn.execute("PRAGMA table_info(chat_messages)").fetchall()
     chat_message_columns = {str(row[1]) for row in chat_message_column_rows}
     chat_message_specs = {str(row[1]): (str(row[2]).upper(), int(row[3]), row[4]) for row in chat_message_column_rows}
-    research_run_columns = {
-        str(row[1]) for row in conn.execute("PRAGMA table_info(research_runs)").fetchall()
-    }
-    research_step_columns = {
-        str(row[1]) for row in conn.execute("PRAGMA table_info(research_steps)").fetchall()
-    }
-    research_event_columns = {
-        str(row[1]) for row in conn.execute("PRAGMA table_info(research_events)").fetchall()
-    }
-    research_decision_columns = {
-        str(row[1]) for row in conn.execute("PRAGMA table_info(research_decisions)").fetchall()
-    }
     index_names = {
         str(row[0])
         for row in conn.execute(
@@ -468,6 +347,22 @@ def _assert_schema_compatible(conn: sqlite3.Connection) -> None:
         "updated_at": ("TEXT", 1, 0),
         "completed_at": ("TEXT", 0, 0),
     }
+    section_specs = _column_signature(conn, "paper_sections")
+    section_fks = _foreign_key_signature(conn, "paper_sections")
+    if (
+        section_specs
+        != {
+            "paper_id": ("INTEGER", 1, 1),
+            "section_id": ("TEXT", 1, 2),
+            "content": ("TEXT", 1, 0),
+        }
+        or ("paper_id", "papers", "id", "CASCADE") not in section_fks
+        or any(name.startswith("paper_" + "chunks") for name in tables)
+    ):
+        raise IncompatibleSchemaError(
+            f"Database section schema does not match version {SCHEMA_VERSION}; "
+            f"rebuild it with: {_schema_reset_command(conn)}"
+        )
     required_paper_columns = {"source", "source_id", "asset_id", "processing_status"}
     if not required_paper_columns.issubset(paper_columns) or "title_hash" in paper_columns:
         raise IncompatibleSchemaError(
@@ -543,164 +438,32 @@ def _assert_schema_compatible(conn: sqlite3.Connection) -> None:
             f"Database chat message schema does not match version {SCHEMA_VERSION}; rebuild it with: "
             f"{_schema_reset_command(conn)}"
         )
-    if not {
-        "user_id",
-        "thread_id",
-        "status",
-        "requested_action",
-        "state_version",
-    }.issubset(research_run_columns) or not {
-        "run_id",
-        "status",
-        "idempotency_key",
-        "lease_owner",
-        "lease_generation",
-        "lease_expires_at",
-    }.issubset(research_step_columns):
+    retired_tables = {
+        "research_runs",
+        "research_steps",
+        "research_events",
+        "research_decisions",
+        "research_artifacts",
+        "research_run_papers",
+        "research_model_calls",
+        "research_evidence",
+        "research_citations",
+        "research_artifact_dependencies",
+        "research_project_citation_refs",
+    }
+    if tables.intersection(retired_tables):
         raise IncompatibleSchemaError(
-            f"Database research schema does not match version {SCHEMA_VERSION}; rebuild it with: "
+            "Database retains retired research workflow tables; rebuild it with: "
             f"{_schema_reset_command(conn)}"
         )
-    if not {"run_id", "step_id", "event_type", "summary", "payload_json"}.issubset(
-        research_event_columns
-    ) or not {
-        "run_id",
-        "step_id",
-        "question",
-        "options_json",
-        "status",
-        "answer_json",
-    }.issubset(research_decision_columns) or not {
-        "idx_research_runs_user_status",
-        "idx_research_steps_runnable",
-        "idx_research_events_run",
-        "idx_research_decisions_one_pending",
-    }.issubset(index_names):
-        raise IncompatibleSchemaError(
-            f"Database research event schema does not match version {SCHEMA_VERSION}; rebuild it with: "
-            f"{_schema_reset_command(conn)}"
-        )
-    _assert_research_data_schema(conn)
-    _assert_citation_schema(conn)
-    _assert_project_schema(conn)
-
-
-def supports_fts5(conn: sqlite3.Connection) -> bool:
-    try:
-        conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp._fts5_probe USING fts5(value)")
-        conn.execute("DROP TABLE IF EXISTS temp._fts5_probe")
-    except sqlite3.Error:
-        return False
-    return True
-
-
-def init_paper_chunks_fts(conn: sqlite3.Connection) -> bool:
-    if not supports_fts5(conn):
-        return False
-    try:
-        existing = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-            (PAPER_CHUNKS_FTS_TABLE,),
-        ).fetchone()
-        existing_sql = str(existing["sql"] or "").lower() if existing else ""
-        if existing and ("source_hash" not in existing_sql or "trigram" not in existing_sql):
-            conn.execute("DROP TRIGGER IF EXISTS trg_paper_chunks_delete_fts")
-            conn.execute("DROP TABLE IF EXISTS paper_chunks_fts")
-        conn.execute(
-            """
-            CREATE VIRTUAL TABLE IF NOT EXISTS paper_chunks_fts USING fts5(
-                chunk_id UNINDEXED,
-                paper_id UNINDEXED,
-                source_hash UNINDEXED,
-                chunk_index UNINDEXED,
-                heading,
-                content,
-                paper_title,
-                tokenize='trigram'
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TRIGGER IF NOT EXISTS trg_paper_chunks_delete_fts
-            AFTER DELETE ON paper_chunks
-            BEGIN
-                DELETE FROM paper_chunks_fts WHERE rowid = OLD.id;
-            END
-            """
-        )
-    except sqlite3.Error:
-        return False
-    return True
-
-
-def paper_chunks_fts_ready(conn: sqlite3.Connection) -> bool:
-    try:
-        conn.execute("SELECT rowid FROM paper_chunks_fts LIMIT 0")
-    except sqlite3.Error:
-        return False
-    return True
-
-
-def _insert_paper_chunk_fts_row(conn: sqlite3.Connection, row: sqlite3.Row | dict[str, Any]) -> None:
-    conn.execute(
-        """
-        INSERT INTO paper_chunks_fts(
-            rowid, chunk_id, paper_id, source_hash, chunk_index, heading, content, paper_title
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            row["id"],
-            row["id"],
-            row["paper_id"],
-            row["source_hash"],
-            row["chunk_index"],
-            row["heading"],
-            row["content"],
-            row["paper_title"],
-        ),
-    )
-
-
-def rebuild_paper_chunks_fts(conn: sqlite3.Connection, paper_id: int | None = None) -> bool:
-    if not paper_chunks_fts_ready(conn):
-        return False
-    savepoint = "paper_chunks_fts_rebuild"
-    conn.execute(f"SAVEPOINT {savepoint}")
-    try:
-        if paper_id is None:
-            conn.execute("DELETE FROM paper_chunks_fts")
-            rows = conn.execute(
-                """
-                SELECT pc.*, p.title AS paper_title
-                FROM paper_chunks pc JOIN papers p ON p.id = pc.paper_id
-                ORDER BY pc.id
-                """
-            ).fetchall()
-        else:
-            conn.execute("DELETE FROM paper_chunks_fts WHERE paper_id = ?", (paper_id,))
-            rows = conn.execute(
-                """
-                SELECT pc.*, p.title AS paper_title
-                FROM paper_chunks pc JOIN papers p ON p.id = pc.paper_id
-                WHERE pc.paper_id = ? ORDER BY pc.id
-                """,
-                (paper_id,),
-            ).fetchall()
-        for row in rows:
-            _insert_paper_chunk_fts_row(conn, row)
-    except sqlite3.Error:
-        conn.execute(f"ROLLBACK TO {savepoint}")
-        conn.execute(f"RELEASE {savepoint}")
-        return False
-    conn.execute(f"RELEASE {savepoint}")
-    return True
+    _assert_project_collection_schema(conn)
+    _assert_context_index_schema(conn)
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
     tables = _schema_tables(conn)
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    if tables and version in {2, 3, 4, 5, 6, 7, 8, 9, 10}:
+    if tables and version in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}:
         apply_migrations(
             conn,
             [
@@ -713,6 +476,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
                 V9_MIGRATION,
                 V10_MIGRATION,
                 V11_MIGRATION,
+                V12_MIGRATION,
+                V13_MIGRATION,
+                V14_MIGRATION,
+                V15_MIGRATION,
             ],
             target_version=SCHEMA_VERSION,
         )
@@ -745,7 +512,6 @@ def init_schema(conn: sqlite3.Connection) -> None:
             section TEXT NOT NULL,
             title TEXT NOT NULL,
             content TEXT NOT NULL,
-            embedding_json TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(paper_id, section)
         );
@@ -753,8 +519,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS concepts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT UNIQUE NOT NULL,
-            description TEXT NOT NULL,
-            embedding_json TEXT NOT NULL
+            description TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS paper_concepts (
@@ -815,20 +580,11 @@ def init_schema(conn: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
-        CREATE TABLE IF NOT EXISTS paper_chunks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+        CREATE TABLE IF NOT EXISTS paper_sections (
             paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
-            document_id INTEGER NOT NULL REFERENCES paper_documents(id) ON DELETE CASCADE,
-            source_hash TEXT NOT NULL,
-            chunk_index INTEGER NOT NULL,
-            heading TEXT NOT NULL,
+            section_id TEXT NOT NULL,
             content TEXT NOT NULL,
-            char_start INTEGER NOT NULL,
-            char_end INTEGER NOT NULL,
-            token_count INTEGER NOT NULL,
-            embedding_json TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(paper_id, source_hash, chunk_index)
+            PRIMARY KEY (paper_id, section_id)
         );
 
         CREATE TABLE IF NOT EXISTS summary_versions (
@@ -948,7 +704,6 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_reading_history_user ON reading_history(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_summary_versions_paper ON summary_versions(paper_id, created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_paper_chunks_paper ON paper_chunks(paper_id, source_hash, chunk_index);
         CREATE INDEX IF NOT EXISTS idx_chat_threads_paper ON chat_threads(user_id, paper_id, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_chat_threads_workspace ON chat_threads(user_id, workspace_id, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, created_at);
@@ -959,22 +714,20 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_paper_uploads_visibility ON paper_uploads(visibility, moderation_status);
         """
     )
-    conn.executescript(RESEARCH_SCHEMA_SQL.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ").replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ").replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS "))
-    conn.executescript(RESEARCH_DATA_SCHEMA_SQL.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ").replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ").replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS "))
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'research_citations'").fetchone():
-        migrate_v7_to_v8(conn)
     if not conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'research_projects'"
     ).fetchone():
-        migrate_v8_to_v9(conn)
+        create_fresh_project_collection_schema(conn)
     if not conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'paper_processing_jobs'"
     ).fetchone():
-        migrate_v9_to_v10(conn)
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspaces'").fetchone():
-        migrate_v10_to_v11(conn)
-    init_paper_chunks_fts(conn)
-    rebuild_paper_chunks_fts(conn)
+        for statement in PAPER_PROCESSING_SCHEMA_SQL.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_build_jobs'"
+    ).fetchone():
+        create_fresh_task3_schema(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     _assert_schema_compatible(conn)
     conn.commit()

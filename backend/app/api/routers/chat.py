@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Annotated, Any, Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 
 from ...auth.dependencies import CurrentUser
@@ -22,16 +22,10 @@ from ...services.conversations import (
 )
 from ...services.chat_routing import (
     ChatRouteClassifier,
-    ChatRouteConflict,
     ChatRoutingUnavailable,
     choose_chat_route,
-    create_chat_research_run,
-    deterministic_chat_route,
-    find_replayed_chat_research_run,
     get_chat_route_classifier,
 )
-from ...repositories.research import ResearchNotFoundError
-from ...services.research import ResearchExecutor
 from ..schemas import (
     ChatRouteRequest,
     ChatRunRequest,
@@ -48,38 +42,15 @@ RouteClassifier = Annotated[ChatRouteClassifier, Depends(get_chat_route_classifi
 @router.post("/api/chat/route")
 def route_chat_message(
     payload: ChatRouteRequest,
-    request: Request,
     user: CurrentUser,
     classifier: RouteClassifier,
 ) -> dict[str, Any]:
-    user_message = payload.user_message.model_dump()
     with connect() as conn:
         owned_thread = get_thread(conn, payload.thread_id, user.id)
         if owned_thread is None:
             raise HTTPException(status_code=404, detail="Research object not found")
         if owned_thread["paper_id"] is not None:
             raise HTTPException(status_code=422, detail="Paper Chat must use /api/chat/runs")
-        try:
-            replayed = find_replayed_chat_research_run(
-                conn,
-                user_id=user.id,
-                thread_id=payload.thread_id,
-                user_message=user_message,
-                assistant_message_id=payload.assistant_message_id,
-            )
-        except ChatRouteConflict as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if replayed is not None:
-        if payload.mode == "normal":
-            raise HTTPException(status_code=409, detail="message id already exists")
-        replay_reason = (
-            "explicit"
-            if payload.mode == "deep_research"
-            else "deterministic"
-            if deterministic_chat_route(payload.user_message.content) == "research_run"
-            else "model"
-        )
-        return {"route": "research_run", "reason": replay_reason, "run": replayed}
     try:
         route, reason = choose_chat_route(payload.mode, payload.user_message.content, classifier)
     except ChatRoutingUnavailable as exc:
@@ -87,28 +58,9 @@ def route_chat_message(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "routing_unavailable", "message": "自动路由暂时不可用，请显式选择普通对话或深度调研。"},
         ) from exc
-    if route == "normal_chat":
-        return {"route": route, "reason": reason}
-    with connect() as conn:
-        try:
-            run = create_chat_research_run(
-                conn,
-                user_id=user.id,
-                thread_id=payload.thread_id,
-                user_message=user_message,
-                assistant_message_id=payload.assistant_message_id,
-                message_token_limit=payload.message_token_limit,
-            )
-        except ResearchNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="Research object not found") from exc
-        except ChatRouteConflict as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-    executor = request.app.state.research_executor
-    if isinstance(executor, ResearchExecutor):
-        executor.wake()
-    return {"route": route, "reason": reason, "run": run}
+    if route == "research_run":
+        return {"route": "agent_chat", "reason": reason, "agent_mode": "deep_research"}
+    return {"route": "normal_chat", "reason": reason}
 
 
 @router.get("/api/papers/{paper_id}/chat/threads")
@@ -125,11 +77,17 @@ def add_paper_chat_thread(
 ) -> dict[str, Any]:
     with connect() as conn:
         try:
-            if payload.workspace_id is not None:
-                raise ValueError("paper chat cannot bind a workspace")
-            return create_thread(conn, paper_id, user.id, payload.title)
+            return create_thread(
+                conn,
+                paper_id,
+                user.id,
+                payload.title,
+                payload.workspace_id,
+            )
         except ValueError as exc:
-            raise HTTPException(status_code=404, detail="论文不存在") from exc
+            if str(exc) == "paper not found":
+                raise HTTPException(status_code=404, detail="paper not found") from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/api/chat/threads")
@@ -220,6 +178,7 @@ def start_chat_run(payload: ChatRunRequest, user: CurrentUser) -> StreamingRespo
                 source_message_id=payload.source_message_id,
                 message_token_limit=payload.message_token_limit,
                 operation=payload.operation,
+                agent_mode=payload.agent_mode,
                 user_id=user.id,
             )
         except ValueError as exc:
