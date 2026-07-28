@@ -6,15 +6,15 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ..db.connection import connect
-from ..repositories.paper_sections import get_paper_section, list_paper_sections
-from ..repositories.papers import get_paper_record
-from ..repositories.uploads import paper_is_accessible
-from .agent_runtime import AgentRuntimeLimits, run_agent
-from .context_indexes import submit_paper_index, workspace_contains_accessible_paper
-from .context_specs import context_spec_fields
-from .documents import get_paper_document
-from .llm import LLMClient
+from ....db.connection import connect
+from ....repositories.paper_sections import get_paper_section, list_paper_sections
+from ....repositories.papers import get_paper_record
+from ....repositories.uploads import paper_is_accessible
+from ...context.indexes import submit_paper_index, workspace_contains_accessible_paper
+from ...context.specs import context_spec_fields
+from ...documents import get_paper_document
+from ...llm import LLMClient
+from ..runtime import AgentRuntimeLimits, run_agent
 
 
 BUILDER_PROMPT = """You are the dedicated L2 Paper Index Builder.
@@ -187,7 +187,7 @@ def build_paper_index_with_agent(
         source_hash = str(document.get("source_hash") or "")
         if len(source_hash) != 64:
             raise ValueError("paper_content_unavailable")
-        from .context_indexes import ensure_workspace_context_spec
+        from ...context.indexes import ensure_workspace_context_spec
 
         spec = ensure_workspace_context_spec(conn, workspace_id, user_id)
 

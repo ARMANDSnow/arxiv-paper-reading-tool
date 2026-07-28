@@ -2,8 +2,8 @@ import json
 import sqlite3
 
 from backend.app.database import init_schema
-from backend.app.services.paper_tools import PaperToolbox, ToolInputError
-from backend.app.services.qa_agent import run_qa_agent
+from backend.app.services.agent.tools.legacy import PaperToolbox, ToolInputError
+from backend.app.services.agent.subagent.qa import run_qa_agent
 from backend.tests.fixtures import populate_test_library
 
 

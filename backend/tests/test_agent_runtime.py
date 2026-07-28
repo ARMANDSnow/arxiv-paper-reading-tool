@@ -9,10 +9,10 @@ from backend.app.config import get_settings
 from backend.app.database import connect, init_db
 from backend.app.repositories.projects import add_project_item, create_project
 from backend.app.repositories.workspaces import create_workspace
-from backend.app.services.agent_runtime import AgentRuntimeLimits, run_agent
-from backend.app.services.agent_tools import AgentToolContext, build_agent_tool_registry
+from backend.app.services.agent.runtime import AgentRuntimeLimits, run_agent
+from backend.app.services.agent.tools import AgentToolContext, build_agent_tool_registry
 from backend.app.services.chat_parts import decode_parts, encode_parts, tool_call_part
-from backend.app.services.context_indexes import build_workspace_context_index
+from backend.app.services.context.indexes import build_workspace_context_index
 from backend.tests.fixtures import add_test_paper
 
 

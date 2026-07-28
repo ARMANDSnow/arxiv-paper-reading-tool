@@ -55,7 +55,7 @@ from backend.app.services.sources.sigops import (
     fetch_sigops_papers,
 )
 from backend.app.services.http_safety import UnsafeUrlError, _TrustedRedirectHandler
-from backend.app.services.paper_tools import PaperToolbox
+from backend.app.services.agent.tools.legacy import PaperToolbox
 from backend.app.services.research_tools import _arxiv_discovery_terms
 from backend.app.services.sources.arxiv import (
     ArxivRateLimitError,
@@ -72,13 +72,13 @@ from backend.app.services.conversations import (
     prepare_run,
     stream_run,
 )
-from backend.app.services.context_indexes import (
+from backend.app.services.context.indexes import (
     build_paper_context_index,
     build_workspace_context_index,
     get_current_paper_context_index,
     get_current_workspace_context_index,
 )
-from backend.app.services.chat_routing import (
+from backend.app.services.agent.subagent.routing import (
     ChatRoutingUnavailable,
     LLMChatRouteClassifier,
     get_chat_route_classifier,

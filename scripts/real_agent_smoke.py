@@ -11,7 +11,7 @@ from backend.app.config import get_settings
 from backend.app.database import init_schema, upsert_paper
 from backend.app.services.agents import process_paper
 from backend.app.services.llm import LLMProviderError
-from backend.app.services.qa_agent import run_qa_agent
+from backend.app.services.agent.subagent.qa import run_qa_agent
 from backend.app.services.sources import fetch_arxiv_papers
 
 

@@ -8,9 +8,9 @@ from uuid import uuid4
 from ..config import get_settings
 from ..repositories.uploads import paper_is_accessible
 from ..repositories.workspaces import workspace_context
-from .context_indexes import workspace_contains_accessible_paper
-from .agent_runtime import run_agent
-from .agent_tools import AgentToolContext, build_agent_tool_registry, skill_catalog
+from .context.indexes import workspace_contains_accessible_paper
+from .agent.runtime import run_agent
+from .agent.tools import AgentToolContext, build_agent_tool_registry, skill_catalog
 from .chat_parts import decode_parts, encode_parts, text_parts, tool_call_part
 from .documents import estimate_tokens
 from .llm import LLMClient, LLMConfigurationError

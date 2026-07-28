@@ -11,7 +11,7 @@ from .auth.session import MemorySessionStore
 from .config import get_settings
 from .db.schema import init_db
 from .services.paper_processing import PaperProcessingExecutor
-from .services.workspace_builds import WorkspaceBuildExecutor
+from .services.workspace.builds import WorkspaceBuildExecutor
 
 
 @asynccontextmanager

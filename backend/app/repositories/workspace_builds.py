@@ -5,12 +5,12 @@ from typing import Any
 from uuid import uuid4
 
 from .workspaces import workspace_context
-from ..services.context_indexes import (
+from ..services.context.indexes import (
     ensure_workspace_context_spec,
     workspace_fingerprint,
     workspace_scope_snapshot,
 )
-from ..services.context_specs import content_hash
+from ..services.context.specs import content_hash
 
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"

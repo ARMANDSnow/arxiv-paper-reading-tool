@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 
-from .llm import LLMClient, LLMConfigurationError, LLMServiceError
+from ...llm import LLMClient, LLMConfigurationError, LLMServiceError
 
 
 ChatRoute = Literal["normal_chat", "research_run"]

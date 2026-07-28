@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from ..repositories.context_indexes import (
+from ...repositories.context_indexes import (
     get_workspace_context_index,
     get_workspace_context_spec,
     get_workspace_paper_index,
@@ -20,11 +20,11 @@ from ..repositories.context_indexes import (
     save_workspace_paper_index,
     save_workspace_paper_index_failure,
 )
-from ..repositories.paper_sections import get_paper_section, list_paper_sections
-from ..repositories.papers import get_paper_record
-from ..repositories.uploads import existing_accessible_paper_ids
-from ..repositories.workspaces import workspace_context
-from .context_specs import (
+from ...repositories.paper_sections import get_paper_section, list_paper_sections
+from ...repositories.papers import get_paper_record
+from ...repositories.uploads import existing_accessible_paper_ids
+from ...repositories.workspaces import workspace_context
+from .specs import (
     CONTEXT_SPEC_VERSION,
     FIXED_HEADER_FIELDS,
     WORKSPACE_INDEX_RENDERER_VERSION,
@@ -35,8 +35,8 @@ from .context_specs import (
     default_context_spec,
     validate_context_spec,
 )
-from .documents import get_paper_document
-from .paper_sections import find_quote
+from ..documents import get_paper_document
+from ..paper_sections import find_quote
 
 
 _ENTRY_RE = re.compile(r"^\((?P<entry_id>\d+\.\d+)\)\s+\[原文\]\s+(?P<quote>.+?)\s*$")
@@ -173,7 +173,7 @@ def build_paper_context_index(
     This synchronous entry point is retained for local administration and tests. The
     public build API enqueues the durable Workspace Build Job instead.
     """
-    from .context_builder import build_paper_index_with_agent
+    from ..agent.subagent.index_builder import build_paper_index_with_agent
 
     return build_paper_index_with_agent(
         database_path=_database_path(conn),

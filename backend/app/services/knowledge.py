@@ -4,7 +4,7 @@ import sqlite3
 from typing import Any
 
 from ..repositories.uploads import existing_accessible_paper_ids
-from .qa_agent import run_qa_agent
+from .agent.subagent.qa import run_qa_agent
 
 
 class PapersNotFoundError(ValueError):

@@ -6,9 +6,9 @@ import sqlite3
 import time
 from typing import Any, Protocol
 
-from .llm import LLMClient, LLMProviderError
-from .paper_tools import PAPER_TOOL_SCHEMAS, PaperToolbox, ToolInputError
-from .search import answer_question, extract_snippet
+from ...llm import LLMClient, LLMProviderError
+from ..tools.legacy import PAPER_TOOL_SCHEMAS, PaperToolbox, ToolInputError
+from ...search import answer_question, extract_snippet
 
 
 MAX_TURNS = 6

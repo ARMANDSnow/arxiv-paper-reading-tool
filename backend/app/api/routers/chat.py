@@ -20,7 +20,7 @@ from ...services.conversations import (
     update_thread_title,
     update_thread_workspace,
 )
-from ...services.chat_routing import (
+from ...services.agent.subagent.routing import (
     ChatRouteClassifier,
     ChatRoutingUnavailable,
     choose_chat_route,

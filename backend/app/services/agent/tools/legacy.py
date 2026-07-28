@@ -5,8 +5,8 @@ import re
 import sqlite3
 from typing import Any
 
-from ..repositories.uploads import accessible_paper_condition
-from .search import extract_snippet
+from ....repositories.uploads import accessible_paper_condition
+from ...search import extract_snippet
 
 
 MAX_CATALOG_LIMIT = 40

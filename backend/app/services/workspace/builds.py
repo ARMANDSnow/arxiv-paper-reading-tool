@@ -8,10 +8,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from ..config import get_settings
-from ..db.connection import connect
-from ..repositories.context_indexes import save_workspace_paper_index_failure
-from ..repositories.workspace_builds import (
+from ...config import get_settings
+from ...db.connection import connect
+from ...repositories.context_indexes import save_workspace_paper_index_failure
+from ...repositories.workspace_builds import (
     assert_workspace_build_lease,
     claim_next_workspace_build_job,
     complete_workspace_paper_task,
@@ -22,14 +22,14 @@ from ..repositories.workspace_builds import (
     start_workspace_paper_task,
     update_workspace_build_phase,
 )
-from .context_builder import build_paper_index_with_agent
-from .context_indexes import (
+from ..agent.subagent.index_builder import build_paper_index_with_agent
+from ..context.indexes import (
     ensure_workspace_context_spec,
     render_workspace_context_index_from_completed,
     workspace_scope_snapshot,
 )
-from .context_specs import CONTEXT_SPEC_VERSION, content_hash
-from ..repositories.workspaces import workspace_context
+from ..context.specs import CONTEXT_SPEC_VERSION, content_hash
+from ...repositories.workspaces import workspace_context
 
 
 logger = logging.getLogger(__name__)

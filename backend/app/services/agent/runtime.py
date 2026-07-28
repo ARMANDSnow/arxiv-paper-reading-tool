@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Iterator, Protocol
 
-from .llm import LLMProviderError
+from ..llm import LLMProviderError
 
 
 class AgentChatClient(Protocol):

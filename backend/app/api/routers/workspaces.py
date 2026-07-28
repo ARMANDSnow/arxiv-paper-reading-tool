@@ -13,7 +13,7 @@ from ...repositories.workspace_builds import (
     get_latest_workspace_build_job,
     get_workspace_build_job,
 )
-from ...services.context_indexes import (
+from ...services.context.indexes import (
     get_current_paper_context_index,
     get_current_workspace_context_index,
     get_workspace_context_spec_view,
