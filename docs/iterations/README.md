@@ -7,6 +7,7 @@ Agent 续写入口：
 
 | Iteration | Title | Status | Notes |
 | --- | --- | --- | --- |
+| [iter24](iteration_iter24_project-paper-bulk-add.md) | 研究项目论文选择与批量添加 | Complete | 项目入口保留目标项目，论文列表支持勾选/全选/批量添加，详情页支持单篇添加与所属项目状态。 |
 | [iter22](iteration_iter22_remove-legacy-pipeline-tests.md) | 删除旧流水线测试 | Complete | 删除固定 Topic Pipeline、Project Analysis 与 deterministic Harness 测试；保留当前功能测试，139 项可正常收集。 |
 | [iter21](iteration_iter21_unified-chat-entry.md) | 统一 Chat 入口 | Complete | 删除前端普通/深入/自动三档选择与自动路由请求；通用 Chat 统一按需使用 Agent 工具，Paper Chat profile 由后端按 thread 类型决定。 |
 | [iter20](iteration_iter20_chat-history-budget.md) | Chat 历史预算后端统一配置 | Complete | `CHAT_HISTORY_TOKEN_BUDGET` 成为唯一运行时入口；前端与 Chat 请求契约不再发送预算，数据库列只保留服务端快照语义。 |

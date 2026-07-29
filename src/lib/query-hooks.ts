@@ -32,6 +32,7 @@ import {
   updateChatThreadTitle,
   updateChatThreadWorkspace,
   addResearchProjectItem,
+  addResearchProjectItems,
   createResearchProject,
   deleteResearchProject,
   fetchResearchProjectBacklinks,
@@ -161,6 +162,18 @@ export function useAddResearchProjectItemMutation(projectId: string) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (item: ResearchProjectItemInput) => addResearchProjectItem(projectId, item),
+    onSuccess: () => {
+      invalidateResearchProject(queryClient, projectId)
+      void queryClient.invalidateQueries({ queryKey: queryKeys.researchProjectItems(projectId) })
+      void queryClient.invalidateQueries({ queryKey: ["research-project-backlinks"] })
+    },
+  })
+}
+
+export function useAddResearchProjectItemsMutation(projectId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (paperIds: number[]) => addResearchProjectItems(projectId, paperIds),
     onSuccess: () => {
       invalidateResearchProject(queryClient, projectId)
       void queryClient.invalidateQueries({ queryKey: queryKeys.researchProjectItems(projectId) })
