@@ -123,12 +123,10 @@ def create_thread(
 ) -> dict[str, Any]:
     if paper_id is not None and not paper_is_accessible(conn, paper_id, user_id):
         raise ValueError("paper not found")
-    if paper_id is not None and workspace_id is None:
-        raise ValueError("paper chat requires a workspace")
     if workspace_id is not None:
         workspace_context(conn, workspace_id, user_id)
-    if paper_id is not None and not workspace_contains_accessible_paper(
-        conn, workspace_id or "", user_id, paper_id
+    if paper_id is not None and workspace_id is not None and not workspace_contains_accessible_paper(
+        conn, workspace_id, user_id, paper_id
     ):
         raise ValueError("paper_not_in_context_scope")
     thread_id = f"thread_{uuid4().hex}"
@@ -229,12 +227,10 @@ def update_thread_workspace(
         raise ValueError("thread not found")
     if conn.execute("SELECT 1 FROM chat_messages WHERE thread_id = ? LIMIT 1", (thread_id,)).fetchone():
         raise ValueError("workspace is locked after the first message")
-    if thread["paper_id"] is not None and workspace_id is None:
-        raise ValueError("paper chat requires a workspace")
     if workspace_id is not None:
         workspace_context(conn, workspace_id, user_id)
-    if thread["paper_id"] is not None and not workspace_contains_accessible_paper(
-        conn, workspace_id or "", user_id, int(thread["paper_id"])
+    if thread["paper_id"] is not None and workspace_id is not None and not workspace_contains_accessible_paper(
+        conn, workspace_id, user_id, int(thread["paper_id"])
     ):
         raise ValueError("paper_not_in_context_scope")
     conn.execute(
