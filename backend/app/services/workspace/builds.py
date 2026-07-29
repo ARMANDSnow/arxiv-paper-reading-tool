@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+import json
 import logging
 import threading
 import time
@@ -23,16 +24,25 @@ from ...repositories.workspace_builds import (
     finish_workspace_build_job,
     heartbeat_workspace_build_job,
     recover_expired_workspace_build_jobs,
+    save_workspace_build_header_spec,
     start_workspace_paper_task,
     update_workspace_build_phase,
 )
 from ..agent.subagent.index_builder import build_paper_index_with_agent
+from ..agent.subagent.header_spec_designer import design_workspace_header_spec_with_agent
 from ..context.indexes import (
     ensure_workspace_context_spec,
     render_workspace_context_index_from_completed,
     workspace_scope_snapshot,
 )
-from ..context.specs import CONTEXT_SPEC_VERSION, content_hash
+from ..context.specs import (
+    CONTEXT_SPEC_VERSION,
+    content_hash,
+    context_spec_from_header_spec,
+    finalize_workspace_header_spec,
+)
+from ...repositories.context_indexes import save_workspace_context_spec
+from ..documents import get_paper_document
 from ...repositories.workspaces import workspace_context
 
 
@@ -131,6 +141,15 @@ class WorkspaceBuildExecutor:
             )
 
             error_message = f"{type(exc).__name__}: {exc}"[:1000]
+            error_code = (
+                "workspace_header_spec_failed"
+                if str(job.get("phase") or "") == "spec"
+                and (
+                    "workspace_header_spec" in str(exc)
+                    or "header_spec" in str(exc)
+                )
+                else "workspace_build_failed"
+            )
 
             try:
                 with connect(self.database_path) as conn:
@@ -139,7 +158,7 @@ class WorkspaceBuildExecutor:
                         job_id=str(job["id"]),
                         worker_id=self.worker_id,
                         lease_generation=int(job["lease_generation"]),
-                        error_code="workspace_build_failed",
+                        error_code=error_code,
                         error_message=error_message,
                         retryable=True,
                     )
@@ -152,6 +171,14 @@ class WorkspaceBuildExecutor:
         user_id = int(job["requested_by_user_id"])
         generation = int(job["lease_generation"])
 
+        header_spec = self._resolve_header_spec(
+            job_id=job_id,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            generation=generation,
+            header_mode=str(job.get("header_mode") or "default"),
+            raw_header_spec=str(job.get("header_spec_json") or "{}"),
+        )
         with connect(self.database_path) as conn:
             assert_workspace_build_lease(
                 conn, job_id=job_id, worker_id=self.worker_id, lease_generation=generation
@@ -159,8 +186,19 @@ class WorkspaceBuildExecutor:
             update_workspace_build_phase(
                 conn, job_id=job_id, worker_id=self.worker_id, lease_generation=generation, phase="spec"
             )
-            ensure_workspace_context_spec(conn, workspace_id, user_id)
             workspace = workspace_context(conn, workspace_id, user_id)
+            context_spec = context_spec_from_header_spec(
+                header_spec,
+                workspace_title=str(workspace["title"]),
+                workspace_description=str(workspace.get("description") or ""),
+            )
+            save_workspace_context_spec(
+                conn,
+                workspace_id=workspace_id,
+                spec_version=CONTEXT_SPEC_VERSION,
+                spec_json=json.dumps(context_spec, ensure_ascii=False, separators=(",", ":")),
+                content_hash=content_hash(context_spec),
+            )
             scope = workspace_scope_snapshot(conn, workspace, user_id)
 
             remove_workspace_paper_indexes_not_in(
@@ -221,6 +259,45 @@ class WorkspaceBuildExecutor:
                 lease_generation=generation,
                 error_message="; ".join(sorted(set(failures))) if failures else None,
             )
+
+    def _resolve_header_spec(
+        self,
+        *,
+        job_id: str,
+        workspace_id: str,
+        user_id: int,
+        generation: int,
+        header_mode: str,
+        raw_header_spec: str,
+    ) -> dict[str, Any]:
+        if header_mode == "auto":
+            logger.info("workspace_header_spec_materials_preparing job_id=%s workspace_id=%s", job_id, workspace_id)
+            designed = design_workspace_header_spec_with_agent(
+                database_path=self.database_path,
+                workspace_id=workspace_id,
+                user_id=user_id,
+            )
+            header_spec = finalize_workspace_header_spec(designed["final_spec"])
+            logger.info(
+                "workspace_header_spec_generated job_id=%s workspace_id=%s fields=%s",
+                job_id,
+                workspace_id,
+                [field["key"] for field in header_spec["fields"]],
+            )
+        else:
+            try:
+                header_spec = finalize_workspace_header_spec(json.loads(raw_header_spec))
+            except json.JSONDecodeError as exc:
+                raise ValueError("workspace_header_spec_snapshot_invalid") from exc
+        with connect(self.database_path) as conn:
+            save_workspace_build_header_spec(
+                conn,
+                job_id=job_id,
+                worker_id=self.worker_id,
+                lease_generation=generation,
+                header_spec=header_spec,
+            )
+        return header_spec
 
     def _run_paper_tasks(
         self,
@@ -363,7 +440,20 @@ class WorkspaceBuildExecutor:
                     return
                 paper_id = int(row["paper_id"])
                 workspace = workspace_context(conn, workspace_id, user_id)
-                spec = ensure_workspace_context_spec(conn, workspace_id, user_id)
+                job = conn.execute(
+                    "SELECT header_spec_json FROM workspace_build_jobs WHERE id = ?",
+                    (job_id,),
+                ).fetchone()
+                if job is None:
+                    raise ValueError("workspace_build_job_not_found")
+                header_spec = finalize_workspace_header_spec(
+                    json.loads(str(job["header_spec_json"]))
+                )
+                spec = context_spec_from_header_spec(
+                    header_spec,
+                    workspace_title=str(workspace["title"]),
+                    workspace_description=str(workspace.get("description") or ""),
+                )
                 scope = {
                     int(item["paper_id"]): item
                     for item in workspace_scope_snapshot(conn, workspace, user_id)
@@ -384,7 +474,7 @@ class WorkspaceBuildExecutor:
                     message = (
                         "paper_not_in_context_scope"
                         if item is None or not item["accessible"]
-                        else "paper_content_unavailable"
+                        else self._unready_paper_error(conn, paper_id)
                     )
                     self._record_paper_task_failure(
                         conn,
@@ -403,6 +493,7 @@ class WorkspaceBuildExecutor:
                 workspace_id=workspace_id,
                 paper_id=paper_id,
                 user_id=user_id,
+                header_spec=header_spec,
             )
 
             with connect(self.database_path) as conn:
@@ -485,3 +576,11 @@ class WorkspaceBuildExecutor:
             error=error,
         )
         fail_workspace_paper_task(conn, task_id=task_id, job_id=job_id, error=error)
+
+    @staticmethod
+    def _unready_paper_error(conn: Any, paper_id: int) -> str:
+        document = get_paper_document(conn, paper_id)
+        if document is not None and str(document.get("status")) == "failed":
+            detail = str(document.get("error") or "").strip()
+            return f"paper_document_failed: {detail}"[:1000] if detail else "paper_document_failed"
+        return "paper_content_unavailable"

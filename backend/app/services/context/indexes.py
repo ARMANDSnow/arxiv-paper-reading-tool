@@ -35,8 +35,11 @@ from .specs import (
     canonical_json,
     collect_spec_hints,
     content_hash,
+    context_spec_from_header_spec,
     context_spec_fields,
     default_context_spec,
+    finalize_workspace_header_spec,
+    header_spec_from_context_spec,
     validate_context_spec,
 )
 from ..documents import get_paper_document
@@ -285,6 +288,7 @@ def submit_paper_index_draft_v1(
     user_id: int,
     expected_source_hash: str,
     draft: dict[str, Any],
+    header_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Persist the simple V1 Draft without invoking the legacy Markdown gate."""
     phase = "draft_validation"
@@ -296,6 +300,29 @@ def submit_paper_index_draft_v1(
             normalized_draft = PaperIndexDraft.model_validate(draft).model_dump(mode="json")
         except ValidationError as exc:
             raise ValueError("invalid_paper_index_draft") from exc
+
+        phase = "header_spec_validation"
+        context_spec: dict[str, Any] | None = None
+        if header_spec is None:
+            context_spec = ensure_workspace_context_spec(conn, workspace_id, user_id)
+            header_spec = header_spec_from_context_spec(
+                context_spec
+            )
+        final_header_spec = finalize_workspace_header_spec(header_spec)
+        submitted_header = dict(normalized_draft["header"])
+        known_header_keys = {str(field["key"]) for field in final_header_spec["fields"]}
+        unknown_header_keys = sorted(set(submitted_header).difference(known_header_keys))
+        if unknown_header_keys:
+            logger.warning(
+                "paper_index_unknown_header_keys paper_id=%s keys=%s",
+                paper_id,
+                unknown_header_keys,
+            )
+            raise ValueError("unknown_paper_header_key")
+        normalized_draft["header"] = {
+            str(field["key"]): submitted_header.get(str(field["key"]))
+            for field in final_header_spec["fields"]
+        }
 
         submitted_topics = list(normalized_draft["content"])
         submitted_topic_count = len(submitted_topics)
@@ -315,7 +342,7 @@ def submit_paper_index_draft_v1(
         )
 
         phase = "scope_validation"
-        workspace_context(conn, workspace_id, user_id)
+        workspace = workspace_context(conn, workspace_id, user_id)
         if not workspace_contains_accessible_paper(conn, workspace_id, user_id, paper_id):
             raise ValueError("paper_not_in_context_scope")
 
@@ -393,7 +420,7 @@ def submit_paper_index_draft_v1(
             raise ValueError("no_valid_quotes")
 
         phase = "markdown_render"
-        header = _render_v1_header(paper, normalized_draft["header"])
+        header = _render_v1_header(paper, normalized_draft["header"], final_header_spec)
         rendered_topics = [
             {"title": topic["title"], "quotes": topic["quotes"]}
             for topic in kept_topics
@@ -421,8 +448,14 @@ def submit_paper_index_draft_v1(
             raise ValueError("paper_index_source_hash_mismatch")
 
         phase = "persistence"
-        spec = ensure_workspace_context_spec(conn, workspace_id, user_id)
-        spec_hash = content_hash(spec)
+        spec_hash = content_hash(
+            context_spec
+            or context_spec_from_header_spec(
+                final_header_spec,
+                workspace_title=str(workspace["title"]),
+                workspace_description=str(workspace.get("description") or ""),
+            )
+        )
         digest = content_hash(
             {
                 "workspace_id": workspace_id,
@@ -607,22 +640,23 @@ def _resolved_v1_draft(
     }
 
 
-def _render_v1_header(paper: Any, header_draft: dict[str, Any]) -> dict[str, str]:
+def _render_v1_header(
+    paper: Any,
+    header_draft: dict[str, Any],
+    header_spec: dict[str, Any],
+) -> dict[str, str]:
     def display(value: Any) -> str:
         return str(value).strip() if isinstance(value, str) and value.strip() else "Not stated"
 
-    return {
+    header = {
         "Title": display(paper.title),
         "Year": display(str(paper.published_at)[:4]),
         "Venue": display(paper.venue or paper.source),
         "Abstract": display(paper.abstract),
-        "Layer": display(header_draft.get("layer")),
-        "Problem": display(header_draft.get("problem")),
-        "Method": display(header_draft.get("method")),
-        "Metric": display(header_draft.get("metric")),
-        "Benchmark": display(header_draft.get("benchmark")),
-        "Limitations": display(header_draft.get("limitations")),
     }
+    for field in header_spec["fields"]:
+        header[str(field["label"])] = display(header_draft.get(str(field["key"])))
+    return header
 
 
 def _render_v1_markdown(

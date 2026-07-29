@@ -55,6 +55,28 @@ class WorkspaceSpecUpdateRequest(BaseModel):
     spec: dict[str, Any]
 
 
+class WorkspaceHeaderFieldRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+
+
+class WorkspaceBuildRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    header_mode: str = Field(default="default", pattern="^(default|auto|custom)$")
+    header_fields: list[WorkspaceHeaderFieldRequest] | None = Field(default=None, max_length=8)
+
+    @model_validator(mode="after")
+    def validate_header_fields(self) -> "WorkspaceBuildRequest":
+        if self.header_mode == "custom" and self.header_fields is None:
+            raise ValueError("workspace_header_spec_fields_required")
+        if self.header_mode != "custom" and self.header_fields:
+            raise ValueError("workspace_header_fields_only_supported_for_custom")
+        return self
+
+
 @router.get("")
 def workspaces(user: CurrentUser) -> dict[str, Any]:
     with connect() as conn:
@@ -130,10 +152,25 @@ def workspace_paper_context_index(workspace_id: str, paper_id: int, user: Curren
 
 
 @router.post("/{workspace_id}/context-index/build", status_code=status.HTTP_202_ACCEPTED)
-def build_workspace_index(workspace_id: str, request: Request, user: CurrentUser) -> dict[str, Any]:
+def build_workspace_index(
+    workspace_id: str,
+    request: Request,
+    user: CurrentUser,
+    payload: WorkspaceBuildRequest = WorkspaceBuildRequest(),
+) -> dict[str, Any]:
     with connect() as conn:
         try:
-            job = enqueue_workspace_build_job(conn, workspace_id, user.id)
+            job = enqueue_workspace_build_job(
+                conn,
+                workspace_id,
+                user.id,
+                header_mode=payload.header_mode,
+                header_fields=(
+                    [field.model_dump(mode="json") for field in payload.header_fields]
+                    if payload.header_fields is not None
+                    else None
+                ),
+            )
         except ValueError as exc:
             status_code = 404 if str(exc) == "workspace not found" else 422
             raise HTTPException(status_code=status_code, detail=str(exc)) from exc

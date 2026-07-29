@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import unicodedata
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -49,6 +50,114 @@ class WorkspaceIndexSpec(BaseModel):
         if len(set(keys)) != len(keys):
             raise ValueError("workspace spec field keys must be unique")
         return self
+
+
+class HeaderFieldSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    key: str = Field(min_length=1, max_length=48)
+    label: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_key(self) -> "HeaderFieldSpec":
+        if not _FIELD_KEY_RE.fullmatch(self.key):
+            raise ValueError("field key must be lower snake_case")
+        return self
+
+
+class WorkspaceHeaderSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    fields: list[HeaderFieldSpec] = Field(min_length=4, max_length=8)
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "WorkspaceHeaderSpec":
+        labels = [item.label.casefold() for item in self.fields]
+        keys = [item.key for item in self.fields]
+        if len(set(labels)) != len(labels):
+            raise ValueError("workspace_header_spec_duplicate_label")
+        if len(set(keys)) != len(keys):
+            raise ValueError("workspace_header_spec_duplicate_key")
+        return self
+
+
+def header_spec_from_context_spec(value: dict[str, Any]) -> dict[str, Any]:
+    return WorkspaceHeaderSpec(
+        fields=[
+            HeaderFieldSpec(
+                key=str(field["key"]),
+                label=str(field["label"]),
+                description=str(field["description"]),
+            )
+            for field in context_spec_fields(value)
+        ]
+    ).model_dump(mode="json")
+
+
+def finalize_workspace_header_spec(value: Any) -> dict[str, Any]:
+    raw_fields = value.get("fields") if isinstance(value, dict) else None
+    if not isinstance(raw_fields, list):
+        raise ValueError("workspace_header_spec_fields_required")
+    fields: list[HeaderFieldSpec] = []
+    labels: set[str] = set()
+    keys: set[str] = set()
+    for position, item in enumerate(raw_fields, start=1):
+        if not isinstance(item, dict):
+            raise ValueError("workspace_header_spec_invalid_field")
+        label = _single_line(str(item.get("label") or ""))[:80]
+        if not label:
+            raise ValueError("workspace_header_spec_empty_label")
+        description = _single_line(str(item.get("description") or ""))[:500]
+        if not description:
+            description = f'Extract the information corresponding to "{label}" from the paper.'
+        label_identity = label.casefold()
+        if label_identity in labels:
+            raise ValueError("workspace_header_spec_duplicate_label")
+        labels.add(label_identity)
+        key = _header_field_key(label, position)
+        if key in keys:
+            raise ValueError("workspace_header_spec_duplicate_key")
+        keys.add(key)
+        fields.append(HeaderFieldSpec(key=key, label=label, description=description))
+    return WorkspaceHeaderSpec(fields=fields).model_dump(mode="json")
+
+
+def context_spec_from_header_spec(
+    header_spec: dict[str, Any],
+    *,
+    workspace_title: str,
+    workspace_description: str,
+) -> dict[str, Any]:
+    final = WorkspaceHeaderSpec.model_validate(header_spec)
+    default = default_context_spec(
+        workspace_title=workspace_title,
+        workspace_description=workspace_description,
+    )
+    if final.model_dump(mode="json") == header_spec_from_context_spec(default):
+        return default
+    return WorkspaceIndexSpec(
+        title=_single_line(workspace_title) or "Workspace",
+        description=_single_line(workspace_description),
+        fields=[
+            WorkspaceIndexField(
+                key=field.key,
+                label=field.label,
+                value_kind="short_text",
+                description=field.description,
+                evidence_required=False,
+            )
+            for field in final.fields
+        ],
+    ).model_dump(mode="json")
+
+
+def _header_field_key(label: str, position: int) -> str:
+    normalized = unicodedata.normalize("NFKD", label).encode("ascii", "ignore").decode("ascii").lower()
+    key = re.sub(r"[^a-z0-9]+", "_", normalized).strip("_")
+    if not key or not key[0].isalpha():
+        key = f"field_{hashlib.sha1(label.encode('utf-8')).hexdigest()[:8]}"
+    return key[:48].rstrip("_") or f"field_{position}"
 
 
 def default_context_spec(

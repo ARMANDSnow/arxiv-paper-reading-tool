@@ -14,6 +14,8 @@ from ...context.indexes import (
     submit_paper_index_draft_v1,
     workspace_contains_accessible_paper,
 )
+from ...context.specs import header_spec_from_context_spec
+from ...context.indexes import ensure_workspace_context_spec
 from ...documents import get_paper_document
 from ...llm import LLMClient
 from ..runtime import AgentRuntimeLimits, run_agent
@@ -32,7 +34,7 @@ response budget. Prefer batches of about 6 to 12 relevant section IDs. Long
 sections may cause part of a requested batch to be deferred. Do not request
 sections already returned unless you need to recover from a tool error.
 
-Fill the fixed Header fields: Layer, Problem, Method, Metric, Benchmark, and Limitations.
+Fill the Header fields from the Header Spec supplied in the user message.
 Use null when a Header field is not clearly stated or does not apply. Do not invent information merely to fill a field.
 
 Write one short, independently readable Overview of at most 320 characters. State
@@ -44,7 +46,24 @@ The sentences do not need to be adjacent and do not need to come from the same s
 Do not summarize, paraphrase, translate or merge source sentences.
 
 Do not submit Markdown, source hashes, section IDs, character offsets, entry IDs, evidence objects or field-key mappings.
-The final action must be submit_paper_index with PaperIndexDraft.
+
+The final action must call submit_paper_index with the PaperIndexDraft itself as
+the top-level arguments. Use exactly this shape:
+
+{
+  "overview": "Short problem, method, and core conclusion.",
+  "header": {"header_key": null},
+  "content": [
+    {
+      "title": "Topic title",
+      "quotes": [
+        "An exact sentence copied from the paper."
+      ]
+    }
+  ]
+}
+
+overview, header, and content are the top-level arguments of submit_paper_index.
 """
 
 
@@ -61,17 +80,6 @@ class _SectionReadInput(_Input):
 
 
 MAX_SECTION_BATCH_CHARS = 24_000
-
-
-class PaperHeaderDraft(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    layer: str | None = Field(default=None, max_length=500)
-    problem: str | None = Field(default=None, max_length=1000)
-    method: str | None = Field(default=None, max_length=1500)
-    metric: str | None = Field(default=None, max_length=800)
-    benchmark: str | None = Field(default=None, max_length=1200)
-    limitations: str | None = Field(default=None, max_length=1200)
 
 
 class PaperContentTopicDraft(BaseModel):
@@ -93,8 +101,30 @@ class PaperIndexDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     overview: str = Field(min_length=1, max_length=320)
-    header: PaperHeaderDraft
+    header: dict[str, str | None]
     content: list[PaperContentTopicDraft] = Field(min_length=1, max_length=10)
+
+
+def _validation_error_details(exc: ValidationError) -> list[dict[str, Any]]:
+    details: list[dict[str, Any]] = []
+    for error in exc.errors(include_url=False)[:8]:
+        detail: dict[str, Any] = {
+            "path": ".".join(str(part) for part in error.get("loc", ())),
+            "message": str(error.get("msg") or "Invalid value"),
+            "type": str(error.get("type") or "validation_error"),
+        }
+        context = error.get("ctx")
+        if isinstance(context, dict):
+            allowed_context = {
+                key: value
+                for key, value in context.items()
+                if key in {"min_length", "max_length"}
+                and isinstance(value, int | float | str)
+            }
+            if allowed_context:
+                detail["context"] = allowed_context
+        details.append(detail)
+    return details
 
 
 @dataclass(slots=True)
@@ -104,6 +134,7 @@ class BuilderContext:
     paper_id: int
     user_id: int
     source_hash: str
+    header_spec: dict[str, Any] = field(default_factory=lambda: {"fields": []})
     submitted: dict[str, Any] | None = None
     listed_sections: bool = False
     read_sections: set[str] = field(default_factory=set)
@@ -164,9 +195,12 @@ class BuilderToolRegistry:
                 self.context.submission_attempt_count += 1
                 try:
                     return self._submit(PaperIndexDraft.model_validate(arguments))
-                except ValidationError:
+                except ValidationError as exc:
                     self.context.last_submission_error = "tool_input_invalid"
-                    return {"error": "tool_input_invalid"}
+                    return {
+                        "error": "tool_input_invalid",
+                        "details": _validation_error_details(exc),
+                    }
                 except ValueError as exc:
                     self.context.last_submission_error = str(exc)
                     return {"error": str(exc)}
@@ -258,6 +292,7 @@ class BuilderToolRegistry:
                 user_id=self.context.user_id,
                 expected_source_hash=self.context.source_hash,
                 draft=payload.model_dump(mode="json"),
+                header_spec=self.context.header_spec,
             )
         self.context.submitted = admitted
         return {
@@ -283,6 +318,7 @@ def build_paper_index_with_agent(
     workspace_id: str,
     paper_id: int,
     user_id: int,
+    header_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     with connect(database_path) as conn:
         if not workspace_contains_accessible_paper(conn, workspace_id, user_id, paper_id):
@@ -296,12 +332,17 @@ def build_paper_index_with_agent(
         source_hash = str(document.get("source_hash") or "")
         if len(source_hash) != 64:
             raise ValueError("paper_content_unavailable")
+        if header_spec is None:
+            header_spec = header_spec_from_context_spec(
+                ensure_workspace_context_spec(conn, workspace_id, user_id)
+            )
     context = BuilderContext(
         database_path=database_path,
         workspace_id=workspace_id,
         paper_id=paper_id,
         user_id=user_id,
         source_hash=source_hash,
+        header_spec=header_spec,
     )
     messages = [
         {"role": "system", "content": BUILDER_PROMPT},
@@ -317,7 +358,18 @@ def build_paper_index_with_agent(
                     f"Venue: {paper.venue or paper.source}",
                     f"Abstract: {str(paper.abstract)[:1200]}",
                     f"Source hash: {source_hash}",
-                    "Fixed Header fields: Layer, Problem, Method, Metric, Benchmark, Limitations",
+                    "This paper index uses the following Header Spec:",
+                    *[
+                        "\n".join(
+                            (
+                                f"- key: {field['key']}",
+                                f"  label: {field['label']}",
+                                f"  description: {field['description']}",
+                            )
+                        )
+                        for field in header_spec["fields"]
+                    ],
+                    "Submit exactly those keys in header. Do not submit unknown keys.",
                     "Call list_paper_sections first.",
                 ]
             ),

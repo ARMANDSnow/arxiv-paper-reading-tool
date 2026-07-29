@@ -5,7 +5,9 @@ import {
   Circle,
   FileText,
   Loader2,
+  Plus,
   Quote,
+  Trash2,
 } from "lucide-react"
 import { type ReactNode, useMemo, useState } from "react"
 import { toast } from "sonner"
@@ -39,6 +41,8 @@ import {
 import type {
   PaperContextIndex,
   WorkspaceBuildJob,
+  WorkspaceHeaderField,
+  WorkspaceHeaderMode,
   WorkspacePaperIndexStatus,
   WorkspacePaperIndexTask,
 } from "@/types"
@@ -232,6 +236,16 @@ function BuildProgress({
         : job.status === "failed"
           ? "failed"
           : "idle"
+  const headerFields = job.header_spec?.fields ?? []
+  const specLabel = job.header_mode === "auto"
+    ? specState === "active"
+      ? "正在准备论文材料并分析 Workspace Header"
+      : job.status === "failed" && job.phase === "spec"
+        ? "Header 生成失败"
+        : "Header 已生成"
+    : specState === "active"
+      ? "正在确定 Workspace Header"
+      : "已确定 Workspace Header"
 
   return (
     <details className="rounded-lg border bg-muted/30 p-3" open={active}>
@@ -241,8 +255,17 @@ function BuildProgress({
       </summary>
       <div className="mt-3 grid gap-2">
         <ProgressRow state={specState}>
-          {specState === "active" ? "正在准备 Workspace 和索引结构" : "已准备 Workspace 和索引结构"}
+          {specLabel}
         </ProgressRow>
+        {headerFields.length > 0 && job.phase !== "spec" ? (
+          <div className="ml-6 flex flex-wrap gap-1.5">
+            {headerFields.map((field) => (
+              <span key={field.key ?? field.label} className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
+                {field.label}
+              </span>
+            ))}
+          </div>
+        ) : null}
         <ProgressRow state={papersState}>
           {papersState === "active"
             ? `正在构建论文索引 ${completedCount} / ${tasks.length}`
@@ -282,6 +305,7 @@ function PaperIndexCard({
   const draft = parseResolvedDraft(index?.raw_markdown)
   const { topicCount, quoteCount } = countDraftEntries(draft)
   const title = index?.header?.Title ?? paper.paper_title ?? "论文索引"
+  const detailOverview = draft?.overview || overviewFor(index, draft)
 
   return (
     <article className="rounded-lg border bg-background p-3">
@@ -323,21 +347,29 @@ function PaperIndexCard({
         <div className="mt-3 grid gap-3 border-t pt-3">
           {draft ? (
             <>
-              <div>
-                <p className="text-xs font-medium text-muted-foreground">Overview</p>
-                <p className="mt-1 text-sm leading-6">{overviewFor(index, draft)}</p>
-              </div>
-              <div className="grid gap-1">
-                <p className="text-xs font-medium text-muted-foreground">Header</p>
-                <dl className="grid gap-1 text-xs sm:grid-cols-2">
+              <details className="group rounded border bg-muted/20 p-2">
+                <summary className="flex cursor-pointer list-none items-center gap-1 text-sm font-medium">
+                  <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                  Overview
+                </summary>
+                <p className="mt-2 text-sm leading-6">{detailOverview}</p>
+              </details>
+              <details className="group rounded border bg-muted/20 p-2">
+                <summary className="flex cursor-pointer list-none items-center gap-1 text-sm font-medium">
+                  <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                  Header
+                </summary>
+                <div className="mt-2 grid gap-1">
                   {Object.entries(index.header ?? {}).map(([key, value]) => (
-                    <div key={key} className="rounded bg-muted/50 px-2 py-1.5">
-                      <dt className="text-muted-foreground">{key}</dt>
-                      <dd className="mt-0.5 text-foreground">{value}</dd>
-                    </div>
+                    <details key={key} className="rounded bg-background px-2 py-1.5 text-xs">
+                      <summary className="cursor-pointer select-none font-medium text-muted-foreground">
+                        {key}
+                      </summary>
+                      <p className="mt-1.5 leading-5 text-foreground">{value}</p>
+                    </details>
                   ))}
-                </dl>
-              </div>
+                </div>
+              </details>
               <div className="grid gap-2">
                 <p className="text-xs font-medium text-muted-foreground">
                   Topics · {topicCount} 个主题 / {quoteCount} 条引用
@@ -459,6 +491,13 @@ function WorkspaceIndexCard({
   workspaceId: string
 }) {
   const [sectionTarget, setSectionTarget] = useState<SectionTarget | null>(null)
+  const [headerMode, setHeaderMode] = useState<WorkspaceHeaderMode>("default")
+  const [headerFields, setHeaderFields] = useState<WorkspaceHeaderField[]>([
+    { label: "", description: "" },
+    { label: "", description: "" },
+    { label: "", description: "" },
+    { label: "", description: "" },
+  ])
   const indexQuery = useWorkspaceContextIndexQuery(workspaceId)
   const buildJobQuery = useLatestWorkspaceBuildJobQuery(workspaceId)
   const buildIndex = useBuildWorkspaceContextIndexMutation(workspaceId)
@@ -490,7 +529,14 @@ function WorkspaceIndexCard({
 
   async function handleBuildIndex() {
     try {
-      await buildIndex.mutateAsync()
+      if (headerMode === "custom" && headerFields.some((field) => !field.label.trim())) {
+        toast.error("请填写所有自定义栏目名称")
+        return
+      }
+      await buildIndex.mutateAsync({
+        header_mode: headerMode,
+        ...(headerMode === "custom" ? { header_fields: headerFields } : {}),
+      })
       toast.success("已加入索引构建队列")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "提交索引构建任务失败")
@@ -523,6 +569,99 @@ function WorkspaceIndexCard({
                       : "构建三级索引"}
           </Button>
         </div>
+        {!isBuilding ? (
+          <div className="grid gap-2 rounded-lg border bg-muted/20 p-3 text-sm">
+            <div>
+              <p className="font-medium">Header 设计方式</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {headerMode === "default"
+                  ? "使用系统预设的通用论文字段"
+                  : headerMode === "auto"
+                    ? "AI 根据当前 Workspace 论文材料设计适合横向比较的字段"
+                    : "自己指定希望从每篇论文中提取的栏目"}
+              </p>
+            </div>
+            <Select value={headerMode} onValueChange={(value) => setHeaderMode(value as WorkspaceHeaderMode)}>
+              <SelectTrigger className="h-9">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">使用默认字段</SelectItem>
+                <SelectItem value="auto">根据论文自动生成</SelectItem>
+                <SelectItem value="custom">自定义字段</SelectItem>
+              </SelectContent>
+            </Select>
+            {headerMode === "custom" ? (
+              <div className="grid gap-2">
+                {headerFields.map((field, index) => (
+                  <div key={index} className="grid gap-2 rounded border bg-background p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+                    <Input
+                      value={field.label}
+                      onChange={(event) => setHeaderFields((current) => current.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, label: event.target.value } : item,
+                      ))}
+                      placeholder="栏目名称"
+                    />
+                    <Input
+                      value={field.description}
+                      onChange={(event) => setHeaderFields((current) => current.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, description: event.target.value } : item,
+                      ))}
+                      placeholder="提取说明（可选）"
+                    />
+                    <div className="flex gap-1">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        disabled={index === 0}
+                        onClick={() => setHeaderFields((current) => {
+                          const next = [...current]
+                          ;[next[index - 1], next[index]] = [next[index], next[index - 1]]
+                          return next
+                        })}
+                        aria-label="上移字段"
+                      >
+                        ↑
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        disabled={index === headerFields.length - 1}
+                        onClick={() => setHeaderFields((current) => {
+                          const next = [...current]
+                          ;[next[index], next[index + 1]] = [next[index + 1], next[index]]
+                          return next
+                        })}
+                        aria-label="下移字段"
+                      >
+                        ↓
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        disabled={headerFields.length <= 4}
+                        onClick={() => setHeaderFields((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                        aria-label="删除字段"
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-fit"
+                  disabled={headerFields.length >= 8}
+                  onClick={() => setHeaderFields((current) => [...current, { label: "", description: "" }])}
+                >
+                  <Plus className="size-4" />
+                  添加字段
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {buildJob ? <BuildProgress workspaceId={workspaceId} job={buildJob} /> : null}
 
@@ -548,30 +687,32 @@ function WorkspaceIndexCard({
         ) : null}
 
         {index?.status === "completed" ? (
-          <div className="grid gap-3">
-            <div className="flex items-center justify-between gap-2">
+          <details className="rounded-lg border bg-muted/20 p-3">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
               <p className="text-sm font-medium">Workspace 一级索引</p>
               <span className="text-xs text-muted-foreground">
                 {index.paper_indexes.filter((paper) => paper.status === "completed").length}/{index.paper_count} 篇可用
               </span>
+            </summary>
+            <div className="mt-3 grid gap-3">
+              {index.paper_indexes.map((paper) => (
+                <PaperIndexCard
+                  key={paper.paper_id}
+                  workspaceId={workspaceId}
+                  paper={paper}
+                  onOpenSection={setSectionTarget}
+                />
+              ))}
+              {index.index_markdown ? (
+                <details className="text-xs text-muted-foreground">
+                  <summary className="cursor-pointer select-none">查看原始 L1 Workspace Context Index</summary>
+                  <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">
+                    {index.index_markdown}
+                  </pre>
+                </details>
+              ) : null}
             </div>
-            {index.paper_indexes.map((paper) => (
-              <PaperIndexCard
-                key={paper.paper_id}
-                workspaceId={workspaceId}
-                paper={paper}
-                onOpenSection={setSectionTarget}
-              />
-            ))}
-            {index.index_markdown ? (
-              <details className="text-xs text-muted-foreground">
-                <summary className="cursor-pointer select-none">查看原始 L1 Workspace Context Index</summary>
-                <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">
-                  {index.index_markdown}
-                </pre>
-              </details>
-            ) : null}
-          </div>
+          </details>
         ) : null}
       </div>
       <SectionSheet target={sectionTarget} onClose={() => setSectionTarget(null)} />

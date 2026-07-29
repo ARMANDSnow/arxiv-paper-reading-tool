@@ -59,6 +59,46 @@ def test_submit_tool_error_can_be_retried() -> None:
     assert context.submitted == {"status": "completed"}
 
 
+def test_submit_tool_returns_safe_validation_details() -> None:
+    context = BuilderContext(
+        database_path=Path(":memory:"),
+        workspace_id="workspace-test",
+        paper_id=1,
+        user_id=1,
+        source_hash="a" * 64,
+    )
+    result = BuilderToolRegistry(context).invoke(
+        "submit_paper_index",
+        {"index": _draft()},
+    )
+
+    assert result["error"] == "tool_input_invalid"
+    assert result["details"] == [
+        {
+            "path": "overview",
+            "message": "Field required",
+            "type": "missing",
+        },
+        {
+            "path": "header",
+            "message": "Field required",
+            "type": "missing",
+        },
+        {
+            "path": "content",
+            "message": "Field required",
+            "type": "missing",
+        },
+        {
+            "path": "index",
+            "message": "Extra inputs are not permitted",
+            "type": "extra_forbidden",
+        },
+    ]
+    assert "A concise test overview." not in repr(result)
+    assert context.submission_attempt_count == 1
+
+
 def test_v1_quote_matching_allows_whitespace_only_normalization() -> None:
     sections = [
         {"section_id": "a", "content": "First source sentence."},

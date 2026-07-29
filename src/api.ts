@@ -5,6 +5,7 @@ import type {
   ResearchProject, ResearchProjectBacklink,
   ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem,
   Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceBuildJob, WorkspaceContextIndex,
+  WorkspaceHeaderField, WorkspaceHeaderMode,
 } from "./types";
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -217,8 +218,17 @@ export async function fetchWorkspacePaperContextIndex(
   )
 }
 
-export async function buildWorkspaceContextIndex(workspaceId: string): Promise<WorkspaceBuildJob> {
-  return request<WorkspaceBuildJob>(`/api/workspaces/${workspaceId}/context-index/build`, { method: "POST" })
+export async function buildWorkspaceContextIndex(
+  workspaceId: string,
+  payload: {
+    header_mode: WorkspaceHeaderMode;
+    header_fields?: WorkspaceHeaderField[];
+  } = { header_mode: "default" },
+): Promise<WorkspaceBuildJob> {
+  return request<WorkspaceBuildJob>(`/api/workspaces/${workspaceId}/context-index/build`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
 }
 
 export async function fetchLatestWorkspaceBuildJob(workspaceId: string): Promise<WorkspaceBuildJob> {

@@ -167,6 +167,14 @@ export type WorkspaceBuildPhase =
   | "render"
   | "completed";
 
+export type WorkspaceHeaderMode = "default" | "auto" | "custom";
+
+export type WorkspaceHeaderField = {
+  key?: string;
+  label: string;
+  description: string;
+};
+
 export type WorkspacePaperIndexTask = {
   id: string;
   job_id: string;
@@ -188,6 +196,9 @@ export type WorkspaceBuildJob = {
   workspace_id: string;
   status: WorkspaceBuildJobStatus;
   phase?: WorkspaceBuildPhase;
+  header_mode?: WorkspaceHeaderMode;
+  header_spec?: { fields: WorkspaceHeaderField[] };
+  header_spec_version?: number;
   attempt_count?: number;
   max_attempts?: number;
   error_code?: string | null;

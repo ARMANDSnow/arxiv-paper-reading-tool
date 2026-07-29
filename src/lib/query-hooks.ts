@@ -258,7 +258,8 @@ export function useLatestWorkspaceBuildJobQuery(workspaceId: string) {
 export function useBuildWorkspaceContextIndexMutation(workspaceId: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: () => buildWorkspaceContextIndex(workspaceId),
+    mutationFn: (payload: Parameters<typeof buildWorkspaceContextIndex>[1]) =>
+      buildWorkspaceContextIndex(workspaceId, payload),
     onSuccess: (job) => {
       queryClient.setQueryData(queryKeys.workspaceBuildJob(workspaceId), job)
     },
