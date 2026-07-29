@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTEXT_SPEC_VERSION = 3
 WORKSPACE_SPEC_SCHEMA_VERSION = 1
-WORKSPACE_INDEX_RENDERER_VERSION = "workspace-context-index-v2"
+WORKSPACE_INDEX_RENDERER_VERSION = "workspace-context-index-v3"
 FIXED_HEADER_FIELDS = ("Title", "Year", "Venue", "Abstract")
 _FIELD_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 

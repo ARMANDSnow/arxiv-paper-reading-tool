@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any, Iterator, Protocol
 
 from ..llm import LLMProviderError
+
+
+logger = logging.getLogger(__name__)
 
 
 class AgentChatClient(Protocol):
@@ -141,14 +145,39 @@ def run_agent(
                 function = {}
             call_id = str(raw_call.get("id") or f"call-{tool_call_count + index + 1}")
             name = str(function.get("name") or "")
-            args_text = str(function.get("arguments") or "{}")
+            raw_arguments = function.get("arguments")
+            args_text = str(raw_arguments or "{}")
             try:
                 parsed = json.loads(args_text)
                 if not isinstance(parsed, dict):
                     raise ValueError("arguments must be an object")
                 arguments: dict[str, Any] = parsed
                 invalid_arguments = False
-            except (json.JSONDecodeError, TypeError, ValueError):
+            except json.JSONDecodeError as exc:
+                logger.warning(
+                    "Invalid tool JSON: tool=%s line=%s column=%s position=%s message=%s preview=%r",
+                    name,
+                    exc.lineno,
+                    exc.colno,
+                    exc.pos,
+                    exc.msg,
+                    args_text[:1000],
+                )
+                logger.warning(
+                    "Invalid tool arguments: tool=%s type=%s preview=%r",
+                    name,
+                    type(raw_arguments).__name__,
+                    str(raw_arguments)[:1000],
+                )
+                arguments = {}
+                invalid_arguments = True
+            except (TypeError, ValueError):
+                logger.warning(
+                    "Invalid tool arguments: tool=%s type=%s preview=%r",
+                    name,
+                    type(raw_arguments).__name__,
+                    str(raw_arguments)[:1000],
+                )
                 arguments = {}
                 invalid_arguments = True
 
@@ -174,14 +203,15 @@ def run_agent(
             else:
                 tool_call_count += 1
                 signature = json.dumps([name, arguments], ensure_ascii=False, sort_keys=True)
-                signature_counts[signature] = signature_counts.get(signature, 0) + 1
-                if signature_counts[signature] > 2:
+                if signature_counts.get(signature, 0) >= 2:
                     result = {"error": "repeated_tool_call"}
                     is_error = True
                 else:
                     try:
                         result = tools.invoke(name, arguments)
                         is_error = "error" in result
+                        if not is_error:
+                            signature_counts[signature] = signature_counts.get(signature, 0) + 1
                     except Exception:
                         result = {"error": "tool_execution_failed"}
                         is_error = True

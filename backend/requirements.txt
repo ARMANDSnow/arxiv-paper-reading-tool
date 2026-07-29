@@ -4,6 +4,7 @@ pydantic==2.10.3
 argon2-cffi==25.1.0
 pytest==8.3.4
 httpx==0.28.1
+rapidfuzz>=3.11,<4
 python-multipart==0.0.20
 pypdf>=5.1,<7
 docling>=2.70,<3

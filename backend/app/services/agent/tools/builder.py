@@ -26,7 +26,7 @@ def build_agent_tool_registry(
 ) -> AgentToolRegistry:
     registry = AgentToolRegistry(context)
     definitions: list[AgentToolDefinition[Any]] = []
-    if context.workspace_id is not None or profile == "deep_research":
+    if context.workspace_id is not None and context.paper_id is not None:
         definitions.append(
             AgentToolDefinition(
                 "search_paper_from_workspace",

@@ -10,13 +10,17 @@ from typing import Any
 
 from ...config import get_settings
 from ...db.connection import connect
-from ...repositories.context_indexes import save_workspace_paper_index_failure
+from ...repositories.context_indexes import (
+    remove_workspace_paper_indexes_not_in,
+    save_workspace_paper_index_failure,
+)
 from ...repositories.workspace_builds import (
     assert_workspace_build_lease,
     claim_next_workspace_build_job,
     complete_workspace_paper_task,
     fail_workspace_build_job,
     fail_workspace_paper_task,
+    finish_workspace_build_job,
     heartbeat_workspace_build_job,
     recover_expired_workspace_build_jobs,
     start_workspace_paper_task,
@@ -118,6 +122,16 @@ class WorkspaceBuildExecutor:
         except Exception as exc:
             if str(exc) == "workspace_build_lease_lost":
                 return
+
+            logger.exception(
+                "Workspace build failed: job_id=%s workspace_id=%s phase=%s",
+                job.get("id"),
+                job.get("workspace_id"),
+                job.get("phase"),
+            )
+
+            error_message = f"{type(exc).__name__}: {exc}"[:1000]
+
             try:
                 with connect(self.database_path) as conn:
                     fail_workspace_build_job(
@@ -126,7 +140,7 @@ class WorkspaceBuildExecutor:
                         worker_id=self.worker_id,
                         lease_generation=int(job["lease_generation"]),
                         error_code="workspace_build_failed",
-                        error_message="workspace build execution failed",
+                        error_message=error_message,
                         retryable=True,
                     )
             except Exception:
@@ -148,7 +162,6 @@ class WorkspaceBuildExecutor:
             ensure_workspace_context_spec(conn, workspace_id, user_id)
             workspace = workspace_context(conn, workspace_id, user_id)
             scope = workspace_scope_snapshot(conn, workspace, user_id)
-            from ..repositories.context_indexes import remove_workspace_paper_indexes_not_in
 
             remove_workspace_paper_indexes_not_in(
                 conn,
@@ -200,7 +213,6 @@ class WorkspaceBuildExecutor:
                 user_id=user_id,
                 failures=sorted(set(failures)),
             )
-            from ..repositories.workspace_builds import finish_workspace_build_job
 
             finish_workspace_build_job(
                 conn,

@@ -59,7 +59,7 @@ def _workspace_search(context: AgentToolContext, payload: WorkspaceSearchInput) 
         allowed_ids = existing_accessible_paper_ids(conn, requested_ids, context.user_id)
         if not allowed_ids:
             return {"items": [], "count": 0, "workspace_id": context.workspace_id}
-        from ..legacy import PaperToolbox
+        from .legacy import PaperToolbox
 
         result = PaperToolbox(
             conn,

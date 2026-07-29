@@ -27,10 +27,12 @@ def _job(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
 def _tasks(conn: sqlite3.Connection, job_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT id, job_id, workspace_id, paper_id, source_hash, status, attempt_count,
-               max_attempts, error, created_at, updated_at, completed_at
-        FROM workspace_paper_index_tasks
-        WHERE job_id = ? ORDER BY paper_id
+        SELECT t.id, t.job_id, t.workspace_id, t.paper_id, t.source_hash, t.status,
+               t.attempt_count, t.max_attempts, t.error, t.created_at, t.updated_at,
+               t.completed_at, p.title AS paper_title
+        FROM workspace_paper_index_tasks t
+        JOIN papers p ON p.id = t.paper_id
+        WHERE t.job_id = ? ORDER BY t.paper_id
         """,
         (job_id,),
     ).fetchall()
