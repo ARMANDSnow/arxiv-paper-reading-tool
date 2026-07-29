@@ -8,7 +8,6 @@ from uuid import uuid4
 from ..config import get_settings
 from ..repositories.uploads import paper_is_accessible
 from ..repositories.workspaces import workspace_context
-from .context.indexes import workspace_contains_accessible_paper
 from .agent.runtime import run_agent
 from .agent.tools import AgentToolContext, build_agent_tool_registry, skill_catalog
 from .chat_parts import decode_parts, encode_parts, text_parts, tool_call_part
@@ -30,10 +29,6 @@ Choose each next action from the current messages; there is no fixed workflow or
 Use only the tools supplied in this model call. A tool error or empty result is an observation, not permission to invent evidence.
 Load a skill only when its specialized instructions are useful. Do not expose hidden chain-of-thought."""
 
-
-TIERED_PAPER_SYSTEM_PROMPT = """You are a rigorous paper-reading assistant.
-The paper's full text is never placed into the initial model context. First use read_paper_index (L2) to load the verified readable paper index. Only when the answer needs exact wording, method details, metrics, or results, use read_paper_section (L3) for one complete original Markdown section.
-Do not claim to have read the full paper or used a tool unless that actually happened. Answer in Chinese by default and identify relevant section IDs when relying on original text."""
 
 TIERED_WORKSPACE_PROMPT = """This conversation is bound to a Workspace with persistent tiered context.
 For questions about Workspace papers, first call read_workspace_index (L1). Then call read_paper_index (L2) for the selected paper, and only then call read_paper_section (L3) if original wording, method details, metrics, or results need verification.
@@ -81,27 +76,34 @@ def _build_tiered_model_messages(
         return messages
 
     document = conn.execute(
-        "SELECT status FROM paper_documents WHERE paper_id = ?",
+        "SELECT status, content_markdown, token_count FROM paper_documents WHERE paper_id = ?",
         (run["paper_id"],),
     ).fetchone()
     if document is None or document["status"] != "completed":
         raise ValueError("paper document is not parsed")
+    full_text = str(document["content_markdown"])
+    paper_context_block = f"\n\n---\n## 论文全文\n\n{full_text}"
+    system_prompt = (
+        "You are a rigorous paper-reading assistant. The full text of the paper is provided below. "
+        "Answer questions based on the provided text. Cite specific sections when appropriate. "
+        "Answer in Chinese by default and state uncertainty when information is insufficient."
+    ) + paper_context_block
     immutable_tokens = (
-        estimate_tokens(TIERED_PAPER_SYSTEM_PROMPT)
+        estimate_tokens(system_prompt)
         + estimate_tokens(str(current["content"]))
         + settings.llm_max_output_tokens
         + 512
     )
     if immutable_tokens >= settings.llm_context_window:
         raise ValueError(
-            f"paper chat prompt exceeds model context: context={settings.llm_context_window}"
+            f"paper chat prompt exceeds model context: required={immutable_tokens}, context={settings.llm_context_window}"
         )
     history_budget = min(
         int(run["message_token_limit"]),
         settings.llm_context_window - immutable_tokens,
     )
     selected = _select_history(lineage[:-1], history_budget)
-    messages = [{"role": "system", "content": TIERED_PAPER_SYSTEM_PROMPT}]
+    messages = [{"role": "system", "content": system_prompt}]
     messages.extend(_provider_history(selected))
     messages.append({"role": "user", "content": current["content"]})
     return messages
@@ -121,16 +123,12 @@ def create_thread(
     title: str = DEFAULT_THREAD_TITLE,
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
+    if paper_id is not None and workspace_id is not None:
+        raise ValueError("paper chat cannot bind a workspace")
     if paper_id is not None and not paper_is_accessible(conn, paper_id, user_id):
         raise ValueError("paper not found")
-    if paper_id is not None and workspace_id is None:
-        raise ValueError("paper chat requires a workspace")
     if workspace_id is not None:
         workspace_context(conn, workspace_id, user_id)
-    if paper_id is not None and not workspace_contains_accessible_paper(
-        conn, workspace_id or "", user_id, paper_id
-    ):
-        raise ValueError("paper_not_in_context_scope")
     thread_id = f"thread_{uuid4().hex}"
     history_token_budget = get_settings().chat_history_token_budget
     conn.execute(
@@ -227,16 +225,12 @@ def update_thread_workspace(
     thread = get_thread(conn, thread_id, user_id)
     if thread is None:
         raise ValueError("thread not found")
+    if thread["paper_id"] is not None:
+        raise ValueError("paper chat cannot bind a workspace")
     if conn.execute("SELECT 1 FROM chat_messages WHERE thread_id = ? LIMIT 1", (thread_id,)).fetchone():
         raise ValueError("workspace is locked after the first message")
-    if thread["paper_id"] is not None and workspace_id is None:
-        raise ValueError("paper chat requires a workspace")
     if workspace_id is not None:
         workspace_context(conn, workspace_id, user_id)
-    if thread["paper_id"] is not None and not workspace_contains_accessible_paper(
-        conn, workspace_id or "", user_id, int(thread["paper_id"])
-    ):
-        raise ValueError("paper_not_in_context_scope")
     conn.execute(
         "UPDATE chat_threads SET workspace_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (workspace_id, thread_id),

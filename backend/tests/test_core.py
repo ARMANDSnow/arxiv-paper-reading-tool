@@ -1788,9 +1788,11 @@ The evaluation improves performance across representative workloads."""
     assert get_current_workspace_context_index(conn, str(workspace["id"]), 1)["status"] == "stale"
 
 
-def test_paper_chat_does_not_inject_full_document():
+def test_paper_chat_injects_full_document_without_tiered_tools():
     conn = memory_db()
     paper_id = conn.execute("SELECT id FROM papers LIMIT 1").fetchone()["id"]
+    with pytest.raises(ValueError, match="paper chat cannot bind a workspace"):
+        create_thread(conn, paper_id, workspace_id="workspace-not-allowed")
     thread = create_thread(conn, paper_id)
     full_text = "# Full paper\n\nMETHOD_SENTINEL and all original content."
     conn.execute(
@@ -1810,8 +1812,8 @@ def test_paper_chat_does_not_inject_full_document():
     )
     assert run["agent_mode"] == "normal"
     messages = build_model_messages(conn, run)
-    assert "METHOD_SENTINEL" not in "\n".join(str(message["content"]) for message in messages)
-    assert "read_paper_index" in messages[0]["content"]
+    assert "METHOD_SENTINEL" in "\n".join(str(message["content"]) for message in messages)
+    assert "read_paper_index" not in messages[0]["content"]
     assert messages[-1]["content"] == "Explain the method."
 
 

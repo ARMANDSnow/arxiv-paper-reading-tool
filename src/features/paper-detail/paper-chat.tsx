@@ -59,7 +59,7 @@ export function PaperChat({ paperId, enabled }: { paperId: number; enabled: bool
       {!enabled ? (
         <div className="m-auto grid max-w-sm gap-2 p-6 text-center">
           <strong>请先完成论文全文解析</strong>
-          <span className="text-sm leading-6 text-muted-foreground">解析完成后，Chat 会按需读取 L2 论文索引，再在需要核对时读取 L3 原文章节；不会默认注入论文全文。</span>
+          <span className="text-sm leading-6 text-muted-foreground">解析完成后，Chat 会直接基于当前论文的完整解析正文回答，不会搜索 Workspace、arXiv 或调用论文工具。</span>
         </div>
       ) : loading ? (
         <div className="m-auto inline-flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />加载对话</div>
@@ -68,7 +68,7 @@ export function PaperChat({ paperId, enabled }: { paperId: number; enabled: bool
           key={selected.id}
           thread={selected}
           emptyTitle="围绕当前论文开始提问"
-          emptyDescription="先加载 L2 论文索引，再按需加载 L3 原文章节；回答下方会展示实际读取的上下文层级。"
+          emptyDescription="当前论文的完整解析正文会随对话提供给模型；Workspace L1/L2/L3 工具链仅用于 Workspace Chat。"
           placeholder="针对这篇论文提问…"
         />
       ) : null}
