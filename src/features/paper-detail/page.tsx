@@ -41,7 +41,7 @@ import {
   useResearchProjectsQuery,
 } from "@/lib/query-hooks"
 import { cn } from "@/lib/utils"
-import { formatLocalDateTime } from "@/lib/date-time"
+import { formatLocalDateTime, formatPublishedAt } from "@/lib/date-time"
 import { PaperChat } from "./paper-chat"
 
 type LayoutMode = "reading" | "split" | "chat"
@@ -187,7 +187,7 @@ export function PaperDetailPage() {
             <h1 className="text-2xl font-semibold leading-tight md:text-3xl">{paper.title}</h1>
             <p className="line-clamp-3 max-w-5xl text-sm leading-6 text-muted-foreground">{paper.abstract}</p>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span>{paper.authors.join("、") || "作者未知"}</span><span>{paper.published_at}</span><span>{paper.venue ?? paper.source}</span>
+              <span>{paper.authors.join("、") || "作者未知"}</span><span>{formatPublishedAt(paper.published_at, paper.source)}</span><span>{paper.venue ?? paper.source}</span>
             </div>
           </div>
           <div className="flex flex-wrap items-start gap-2 lg:justify-end">

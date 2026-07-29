@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { PreparationBadge } from "@/components/common/status-badge"
 import { uniqueValues } from "@/lib/format"
+import { formatPublishedAt } from "@/lib/date-time"
 import { cn } from "@/lib/utils"
 import type { Paper } from "@/types"
 
@@ -59,7 +60,7 @@ export function PaperCard({ paper, compact = false, onFavorite, favoriteBusy = f
           </span>
           <span className="inline-flex items-center gap-1">
             <Clock3 className="size-3.5" />
-            {paper.published_at}
+            {formatPublishedAt(paper.published_at, paper.source)}
           </span>
           <span className="inline-flex items-center gap-1">
             <FileText className="size-3.5" />
