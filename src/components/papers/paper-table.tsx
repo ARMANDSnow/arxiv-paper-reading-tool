@@ -11,6 +11,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { PreparationBadge } from "@/components/common/status-badge"
+import { formatPublishedAt } from "@/lib/date-time"
 import { cn } from "@/lib/utils"
 import type { Paper } from "@/types"
 
@@ -59,7 +60,7 @@ export function PaperTable({ papers, onFavorite, favoriteBusy = false }: PaperTa
                   <PreparationBadge status={paper.preparation.status} />
                 </div>
               </TableCell>
-              <TableCell className="text-muted-foreground">{paper.published_at}</TableCell>
+              <TableCell className="text-muted-foreground">{formatPublishedAt(paper.published_at, paper.source)}</TableCell>
               <TableCell>
                 <div className="flex justify-end gap-2">
                   <Button

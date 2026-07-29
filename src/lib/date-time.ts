@@ -8,6 +8,15 @@ function parseServerDate(value: string) {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
+/** 论文发布时间：arxiv 显示完整日期，usenix/sigops/upload 只显示年份 */
+export function formatPublishedAt(publishedAt: string, source?: string) {
+  if (!publishedAt) return publishedAt
+  if (source === "usenix" || source === "sigops" || source === "upload") {
+    return publishedAt.slice(0, 4)
+  }
+  return publishedAt
+}
+
 export function formatLocalDateTime(value: string) {
   const date = parseServerDate(value)
   if (!date) return value
