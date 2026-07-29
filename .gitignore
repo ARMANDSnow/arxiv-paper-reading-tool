@@ -1,5 +1,7 @@
 node_modules/
 .venv/
+venv/
+*.db
 dist/
 output/
 *.tsbuildinfo
