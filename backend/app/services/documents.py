@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,16 +13,25 @@ from ..repositories.context_indexes import mark_paper_context_indexes_stale
 from ..repositories.papers import get_paper_record
 from ..repositories.uploads import paper_is_accessible
 from .asset_store import AssetStore
+from .pdf_fast_parser import extract_fast_pdf
 from .paper_sections import extract_paper_sections
 from .remote_pdf import ensure_local_pdf
 
 
+logger = logging.getLogger(__name__)
+
+
 @dataclass(frozen=True, slots=True)
 class ParsedPaperDocument:
+    parser_name: str
     parser_version: str
     content_markdown: str
     structure_json: str
     token_count: int
+
+
+class DocumentStructureError(RuntimeError):
+    pass
 
 
 def estimate_tokens(text: str) -> int:
@@ -35,6 +45,24 @@ def estimate_tokens(text: str) -> int:
 
 def extract_pdf_document(path: Path | str) -> ParsedPaperDocument:
     try:
+        fast_result = extract_fast_pdf(path)
+    except Exception as exc:
+        logger.warning("Fast PDF extraction failed; falling back to Docling: %s", exc)
+        fast_result = None
+    if fast_result is not None:
+        return ParsedPaperDocument(
+            parser_name="pypdf",
+            parser_version=fast_result.parser_version,
+            content_markdown=fast_result.content_markdown,
+            structure_json=fast_result.structure_json,
+            token_count=estimate_tokens(fast_result.content_markdown),
+        )
+
+    return _extract_pdf_document_with_docling(path)
+
+
+def _extract_pdf_document_with_docling(path: Path | str) -> ParsedPaperDocument:
+    try:
         from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
         from docling.datamodel.base_models import InputFormat
         from docling.datamodel.pipeline_options import PdfPipelineOptions
@@ -46,7 +74,11 @@ def extract_pdf_document(path: Path | str) -> ParsedPaperDocument:
             ) from exc
         raise
 
-    pipeline_options = PdfPipelineOptions(do_ocr=False)
+    pipeline_options = PdfPipelineOptions(
+        do_ocr=False,
+        do_table_structure=False,
+        force_backend_text=True,
+    )
     converter = DocumentConverter(
         format_options={
             InputFormat.PDF: PdfFormatOption(
@@ -61,6 +93,7 @@ def extract_pdf_document(path: Path | str) -> ParsedPaperDocument:
     if not markdown:
         raise RuntimeError("Docling 未提取到正文")
     return ParsedPaperDocument(
+        parser_name="docling",
         parser_version=importlib.metadata.version("docling"),
         content_markdown=markdown,
         structure_json=json.dumps(document.export_to_dict(), ensure_ascii=False),
@@ -106,9 +139,12 @@ def commit_parsed_document(
 ) -> dict[str, Any]:
     if before_write is not None:
         before_write()
-    sections = extract_paper_sections(parsed.content_markdown)
+    try:
+        sections = extract_paper_sections(parsed.content_markdown)
+    except ValueError as exc:
+        raise DocumentStructureError(str(exc)) from exc
     if not sections:
-        raise RuntimeError("parsed document has no readable sections")
+        raise DocumentStructureError("parsed document has no readable sections")
     if before_write is not None:
         before_write()
     conn.execute("BEGIN IMMEDIATE")
@@ -118,7 +154,7 @@ def commit_parsed_document(
         cursor = conn.execute(
             """
             UPDATE paper_documents
-            SET parser_name = 'docling', parser_version = ?, source_hash = ?,
+            SET parser_name = ?, parser_version = ?, source_hash = ?,
                 content_markdown = ?, structure_json = ?, token_count = ?,
                 status = 'completed', error = NULL, parsed_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
@@ -129,6 +165,7 @@ def commit_parsed_document(
               )
             """,
             (
+                parsed.parser_name,
                 parsed.parser_version,
                 source_hash,
                 parsed.content_markdown,
@@ -210,7 +247,7 @@ def parse_paper_document(
             mark_document_failed(conn, paper_id, source_hash, str(exc), fence=fence)
         except Exception:
             pass
-        raise RuntimeError(f"Docling 解析失败：{exc}") from exc
+        raise RuntimeError(f"论文解析失败：{exc}") from exc
 
 
 def get_paper_document(conn: sqlite3.Connection, paper_id: int) -> dict[str, Any] | None:

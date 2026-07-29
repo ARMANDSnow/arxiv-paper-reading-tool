@@ -1,9 +1,10 @@
 # Agent Handoff
 
-最后更新：2026-07-28，Iter22 删除旧流水线测试 closeout。
+最后更新：2026-07-29，Iter23 PDF 快速解析与可复现测速 closeout。
 
 ## Current Status
 
+- 2026-07-29 完成 Iter23：普通文字型 PDF 先使用 `pypdf` 快速提取，通过文字量、有效页面、字符质量和论文结构门槛后直接落库，质量不合格自动回退关闭 OCR/表格重建的 Docling。固定 5/9/13/25 页的 4 篇本地论文实测均成功：批量总耗时 93.071→4.002 秒（减少 95.7%），中位单篇 21.154→0.827 秒，吞吐量 2.579→59.973 篇/分钟（23.3 倍）。相关回归 17 passed，本次服务 strict mypy、前端 build 与 diff check 通过；全量 pytest/mypy 仍被仓库已有的已删除符号/文件引用阻断。详见 `docs/iterations/iteration_iter23_pdf-fast-parser-benchmark.md` 与 `evaluation/reports/pdf_parsing_comparison.md`。
 - 2026-07-28 完成 Iter22：删除 `test_research_pipeline.py` 的 18 个固定 Topic Pipeline 用例、`test_core.py` 的 8 个 deterministic Harness step/lease/decision/SSE 用例，并清理 `test_project_schema_repository.py` 中已删除 Project Analysis 的 dependency、coverage、七步 Run 与 fencing 断言。保留当前 Agent Runtime、Chat、Project CRUD/schema/ACL、论文加工和质量评估测试。后端现可无错误收集 139 项测试，Project repository 保留用例 4 passed；按用户要求未执行全量测试。`_dependency_status` collection blocker 与固定 17-step 失败不再存在。详见 `docs/iterations/iteration_iter22_remove-legacy-pipeline-tests.md`。
 - 2026-07-28 完成 Iter21：前端删除“自动判断 / 普通对话 / 深度研究”三档选择、URL mode 参数和 `/api/chat/route` 调用，消息直接进入统一 `/api/chat/runs`。`ChatRunRequest` 不再接受 `agent_mode`，后端按 thread 类型决定 profile：通用 Chat 使用按需研究工具的统一 Agent，Paper Chat 使用论文 profile。旧 route endpoint 暂留兼容。按用户要求只运行定向回归（4 passed），strict mypy、前端 build 和 `git diff --check` 通过，未跑全量测试。详见 `docs/iterations/iteration_iter21_unified-chat-entry.md`。
 - 2026-07-28 完成 Iter20：Chat 历史 token 预算统一由后端 `CHAT_HISTORY_TOKEN_BUDGET` 配置，默认 `12000`，并校验在 `0..LLM_CONTEXT_WINDOW` 范围内。前端、`ChatRunRequest` 和 `ChatRouteRequest` 不再声明或发送 `message_token_limit`；旧客户端发送的同名字段会被忽略，无法覆盖服务端策略。`chat_threads.message_token_limit` 暂时保留为已解析预算快照，新建 thread 和准备 run 时均显式刷新，DDL 兼容默认值引用同一后端常量。最终定向回归 7 passed，strict mypy 与前端 build 通过；其余后端测试 160 passed，1 个已有固定 17-step 断言失败，完整收集另受已有 `_dependency_status` 私有符号导入错误阻断。详见 `docs/iterations/iteration_iter20_chat-history-budget.md`。
@@ -16,7 +17,7 @@
 - 2026-07-17 完成 Iter16：新增 5 篇公开 RAG 论文/60 adjudicated 案例的 Citation entailment/coverage gold set、strict prediction scorer 与可选单请求 LLM judge、规范化 JSON/Markdown 报告、认证 v9/120 论文/100 并发 smoke、executor 重启恢复和连续三视口答辩路径。另经用户授权完成隔离真实普通 Chat 前端 smoke，并修复空 provider 文本被误记成功及非流式兼容问题；固定 60-case 真实 judge 仍未授权运行，质量报告明确为 `not_evaluated`，不得声明 `>90%` 已达成。详见 `docs/iterations/iteration_iter16_research-quality-evaluation.md` 和 `evaluation/README.md`。
 - 2026-07-17 完成 fresh v9 与 iter15 真实数据副本的三视口网页走查；真实普通 Chat 和 7,406-token 全文 Paper Chat 成功。修复 UTC 时间误显示、全文就绪仍标待处理、Select 32px 触点、时间线乱序/英文类型、论文内部 ID 暴露和 30 篇候选一次铺满，并约束后续 Timeline Agent 使用中文叙述。验证为 122 tests、strict mypy、build、9 Playwright passed / 6 skipped；详见 `docs/iterations/iteration_frontend-audit-2026-07-17.md`。
 
-- 当前分支：`codex/task2-deliverable`，本轮基线为 `ba8cd5b`。Iter19 尚未提交；工作树原有的 schema/runner 修改和本地诊断文件未被覆盖或纳入。
+- 当前分支：`codex/pdf-fast-parser-benchmark`，基于 `origin/main` 的 `402f309`；本轮尚未提交或 push，工作树中的本地诊断文件未被覆盖或纳入。
 - iter15 已在隔离数据库副本上完成真实 `gpt-5.5-medium` 项目分析：成功 Run 为 7/7 步、3/3 provider 调用，五类项目 Artifact 全部完成；另完成普通 Chat 和约 22k token 全文 Paper Chat。桌面凭据只注入隔离进程，未打印或写入仓库。
 - 真实验证修复了 Run-derived metadata dependency hash 与 manual retry durable identity；修复后同一成功 Run 的 Planner/Cluster/Timeline 各恰好一次调用。严格 Cluster claim/Citation 校验曾拒绝一份不合法模型输出，证明语义关系 fail closed。
 - iter15 将 schema 升至 v9：新增 owner-only 研究项目/项目成员、`mode='project'` 七步 Run、项目级追加版本 Artifact、dependency ledger 和项目 Citation reference。fresh、v8→v9、v2→v9、失败回滚与伪造 v9 fail-closed 已覆盖。
@@ -86,10 +87,13 @@ npm run build
 git diff --check
 ```
 
+Iter23 验证：固定 4 篇 PDF 的两轮生产路径基准均 4/4 成功；解析/回退/章节/重试相关测试 17 passed；本次三个服务文件 strict mypy 通过；前端生产构建和 `git diff --check` 通过。全量 pytest 在收集阶段受既有 `ArxivTimeoutError` 与 `research_tools` 缺失引用阻断；无参数全量 mypy 受配置中已删除的 `backend/app/services/research.py` 阻断。
+
 结果：146 个后端测试通过；strict mypy 通过；前端生产构建通过。隔离端口 Playwright 为 9 passed、6 skipped：1440px、1024px、390px 的连续路径覆盖 Chat → topic Run → 固定报告 → Citation Evidence → 论文 Chunk 定位 → 研究项目 → Graph Evidence，并保留 Coverage/Decision、版本、键盘/焦点、reduced-motion、无溢出、44px、Harness、Chat/Paper Chat 回归。认证性能 smoke 使用隔离 v9/120-paper fixture：100 requests / 100 workers、0 failures、p95 0.3129s、max 0.3160s、Run create 0.0058s。经用户授权的全功能真实网页巡检使用隔离 v9 库、正确 `/v1` API 前缀、可用真实模型与 `LLM_STREAMING=false`，完成普通 Chat、8 篇真实 arXiv 导入、13,970-token SmartRAG Docling、概要、Paper Chat、目录推荐、项目、17/17 步 topic Run、报告和 Citation Evidence 定位；修复后桌面/移动视觉及语义 DOM 复核无新增 console error。离线 dataset validation 为 60/60 通过，固定 60-case 真实 judge 未运行，macro-F1/supported precision/false-accept 明确未验证。默认旧库未修改。
 
 ## Known Risks
 
+- Iter23 的快速质量门槛能识别无文字层、文字过少、空页过多、乱码和缺少基本论文结构的 PDF，但无法完全判断复杂双栏阅读顺序；扫描版 PDF 会回退 Docling，而当前 Docling 配置关闭 OCR，因此扫描件仍需要后续单独方案。
 - `MemorySessionStore` 不支持跨进程共享，后端重启会清空登录态；生产扩容前需切换 Redis。
 - 当前没有登录限流、密码重置、邮箱验证和角色/管理员模型；SameSite=Lax 适合当前同站部署，跨站生产拓扑需重新评估 CSRF/Origin 策略。
 - v2 legacy 用户没有可恢复密码，迁移后保持禁用；其历史私有数据需要后续显式认领流程。
@@ -131,6 +135,7 @@ git diff --check
 - iter17：`docs/iterations/iteration_iter17_async-paper-processing.md`。
 - iter18：`docs/iterations/iteration_iter18_workspace-chat-context.md`。
 - iter19：`docs/iterations/iteration_iter19_generic_agent_runtime.md`。
+- iter23：`docs/iterations/iteration_iter23_pdf-fast-parser-benchmark.md`，量化结果位于 `evaluation/reports/pdf_parsing_comparison.md`。
 - 全功能网页巡检：`docs/iterations/bugfix_2026-07-17_full-web-ui-audit.md`。
 - Iter17 按完整迭代规范 commit、不 push；push 前仍需 fetch/rebase 并保留远端及本地用户改动。
 - 2026-07-23 Workspace follow-up: repaired the schema v11 migration bridge for local databases that contain the earlier pre-rebase Workspace table, so startup also creates missing v10 paper-processing tables instead of failing. Recent Chats now scrolls instead of truncating at 12 entries; the composer no longer duplicates route icons. My Library now fetches root papers in parallel with folders, queries only the selected project status, and surfaces failed private reads with a retry action rather than an empty list. Local SQLite folder/items/projects list operations were sub-millisecond; the visible delay came from frontend sequencing and expected post-restart 401s because sessions are in-memory. Validation: 92 targeted backend tests and frontend build passed.

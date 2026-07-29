@@ -229,6 +229,35 @@ def test_executor_failure_does_not_block_next_paper(processing_database: Path) -
         assert get_processing_job(conn, second_id)["status"] == "completed"
 
 
+def test_deterministic_structure_failure_is_not_retried(processing_database: Path) -> None:
+    with connect(processing_database) as conn:
+        paper_id = _paper(conn, "2607.00011")
+        enqueue_paper_processing(conn, paper_id=paper_id, requested_by_user_id=1)
+        conn.commit()
+
+    def runner(_job: dict, _worker_id: str, _generation: int) -> None:
+        raise PaperProcessingError(
+            "paper_section_extraction_failed",
+            "Paper section extraction failed.",
+            retryable=False,
+        )
+
+    executor = PaperProcessingExecutor(runner=runner)
+    assert executor.run_once() is True
+
+    with connect(processing_database) as conn:
+        job = get_processing_job(conn, paper_id)
+        assert job is not None
+        assert job["status"] == "failed"
+        assert job["attempt_count"] == 1
+        assert job["error_code"] == "paper_section_extraction_failed"
+        assert claim_next_processing_job(
+            conn,
+            worker_id="unexpected-retry",
+            lease_seconds=60,
+        ) is None
+
+
 def test_write_fence_rechecks_requester_access(processing_database: Path) -> None:
     executor = PaperProcessingExecutor()
     with connect(processing_database) as conn:
