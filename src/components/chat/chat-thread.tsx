@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react"
 import { createContext, useContext, useMemo, useRef, useState } from "react"
+import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
 import { API_BASE, fetchChatMessages, updateChatThreadHead } from "@/api"
 import { Button } from "@/components/ui/button"
@@ -291,12 +292,29 @@ function ToolCallCard({ toolName, args, result, isError }: ToolCallMessagePartPr
   )
 }
 
+function ChatMarkdownText() {
+  return (
+    <MarkdownTextPrimitive
+      className="space-y-3 break-words [overflow-wrap:anywhere]"
+      remarkPlugins={[remarkGfm]}
+      components={{
+        ul: ({ children }) => <ul className="list-disc space-y-1 pl-6">{children}</ul>,
+        ol: ({ children }) => <ol className="list-decimal space-y-1 pl-6 tabular-nums">{children}</ol>,
+        li: ({ children }) => <li className="pl-1">{children}</li>,
+        table: ({ children }) => <div className="max-w-full overflow-x-auto rounded-lg border"><table className="w-full min-w-[32rem] border-collapse text-left text-xs">{children}</table></div>,
+        thead: ({ children }) => <thead className="bg-muted/70 text-foreground">{children}</thead>,
+        th: ({ children }) => <th className="border-b px-3 py-2 font-semibold">{children}</th>,
+        td: ({ children }) => <td className="border-b px-3 py-2 align-top">{children}</td>,
+      }}
+    />
+  )
+}
+
 function AssistantMessage() {
-  const MarkdownText = () => <MarkdownTextPrimitive />
   return (
     <MessagePrimitive.Root className="group mx-auto grid w-full max-w-3xl gap-2 px-3 py-3">
       <div className="rounded-2xl rounded-bl-md border bg-card px-4 py-3 text-sm leading-7">
-        <MessagePrimitive.Parts components={{ Text: MarkdownText, tools: { Fallback: ToolCallCard } }} />
+        <MessagePrimitive.Parts components={{ Text: ChatMarkdownText, tools: { Fallback: ToolCallCard } }} />
         <MessagePrimitive.Error>
           <span className="text-destructive">生成失败，请检查模型配置或稍后重试。</span>
         </MessagePrimitive.Error>
