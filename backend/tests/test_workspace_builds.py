@@ -121,3 +121,48 @@ def test_executor_completes_workspace_job_without_runtime_relative_imports(
     assert persisted is not None
     assert persisted["status"] == "completed"
     assert persisted["phase"] == "completed"
+
+
+def test_enqueued_custom_header_spec_is_normalized_and_isolated_from_default(
+    workspace_build_database: Path,
+) -> None:
+    with connect(workspace_build_database) as conn:
+        workspace_id = str(
+            conn.execute(
+                "SELECT id FROM workspaces WHERE owner_user_id = 1"
+            ).fetchone()["id"]
+        )
+        default_job = enqueue_workspace_build_job(conn, workspace_id, 1)
+        custom_job = enqueue_workspace_build_job(
+            conn,
+            workspace_id,
+            1,
+            header_mode="custom",
+            header_fields=[
+                {"label": "Challenge", "description": ""},
+                {"label": "Solution", "description": "Extract the proposed solution."},
+                {"label": "Mechanism", "description": ""},
+                {"label": "Setup", "description": "Extract the evaluation setup."},
+            ],
+        )
+
+    assert default_job["id"] != custom_job["id"]
+    assert default_job["header_mode"] == "default"
+    assert custom_job["header_mode"] == "custom"
+    assert [field["key"] for field in default_job["header_spec"]["fields"]] == [
+        "layer",
+        "problem",
+        "method",
+        "metric",
+        "benchmark",
+        "limitations",
+    ]
+    assert [field["key"] for field in custom_job["header_spec"]["fields"]] == [
+        "challenge",
+        "solution",
+        "mechanism",
+        "setup",
+    ]
+    assert custom_job["header_spec"]["fields"][0]["description"] == (
+        'Extract the information corresponding to "Challenge" from the paper.'
+    )

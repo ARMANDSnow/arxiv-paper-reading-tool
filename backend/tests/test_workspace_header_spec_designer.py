@@ -169,3 +169,47 @@ def test_custom_header_spec_generates_keys_and_fills_empty_descriptions() -> Non
     assert spec["fields"][0]["description"] == (
         'Extract the information corresponding to "Hardware Platform" from the paper.'
     )
+
+
+def test_custom_header_spec_enforces_bounds_and_handles_non_ascii_labels() -> None:
+    with pytest.raises(ValueError, match="at least 4"):
+        finalize_workspace_header_spec(
+            {
+                "fields": [
+                    {"label": "One"},
+                    {"label": "Two"},
+                    {"label": "Three"},
+                ]
+            }
+        )
+
+    with pytest.raises(ValueError, match="at most 8"):
+        finalize_workspace_header_spec(
+            {
+                "fields": [
+                    {"label": f"Field {index}"}
+                    for index in range(9)
+                ]
+            }
+        )
+
+    spec = finalize_workspace_header_spec(
+        {
+            "fields": [
+                {"label": "研究问题"},
+                {"label": "核心方法"},
+                {"label": "实验设置"},
+                {"label": "主要结论"},
+            ]
+        }
+    )
+
+    assert [field["label"] for field in spec["fields"]] == [
+        "研究问题",
+        "核心方法",
+        "实验设置",
+        "主要结论",
+    ]
+    assert len({field["key"] for field in spec["fields"]}) == 4
+    assert all(field["key"].startswith("field_") for field in spec["fields"])
+    assert all(field["description"] for field in spec["fields"])
