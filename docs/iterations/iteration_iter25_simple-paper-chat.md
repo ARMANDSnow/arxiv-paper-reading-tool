@@ -54,6 +54,14 @@
 
 ## Closeout
 
+### Latest Main Integration (2026-07-30)
+
+- 已将最新 `origin/main`（`ebd3bd6`）合入 `codex/simple-paper-chat`。
+- Paper Chat 仍优先使用绑定的 `paper_id`，只暴露当前论文概况和章节读取工具；Workspace Chat 保留最新 main 的全局 L1、注入 L2 和 Workspace L3 工具。
+- 当前论文目录优先使用 main 新增的持久化 section title，旧数据仍保留从正文标题回退的兼容路径。
+- 验证：Paper Chat 定向回归 `3 passed`；Workspace/section title 回归 `7 passed`；Python 编译检查通过；前端生产构建通过。
+- 仓库既有 `test_core.py` 对已删除 `research_tools` 的导入仍阻塞完整 pytest 收集；定向 mypy 在本机异常卡住后终止，未宣称通过。
+
 完成。Paper Chat 不再依赖 Workspace 或 L1/L2：模型先读取当前论文的元数据、摘要和章节目录，再按需读取相关完整章节；工具无法指定或切换到其他论文。前端继续复用现有 Paper Chat，无需接口或数据库迁移。
 
 验证结果：

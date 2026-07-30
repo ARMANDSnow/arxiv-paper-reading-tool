@@ -27,6 +27,7 @@ _KNOWN_UNNUMBERED = {
 @dataclass(frozen=True, slots=True)
 class PaperSection:
     section_id: str
+    title: str
     content: str
 
 
@@ -43,14 +44,18 @@ def extract_paper_sections(markdown: str) -> list[PaperSection]:
         return []
     headings = list(_HEADING_RE.finditer(text))
     if not headings:
-        return [PaperSection(section_id="body", content=text)]
+        return [PaperSection(section_id="body", title="Body", content=text)]
 
     sections: list[PaperSection] = []
     unnumbered = 0
     if text[: headings[0].start()].strip():
         unnumbered += 1
         sections.append(
-            PaperSection(section_id=f"u{unnumbered}", content=text[: headings[0].start()].strip())
+            PaperSection(
+                section_id=f"u{unnumbered}",
+                title="Unlabeled content",
+                content=text[: headings[0].start()].strip(),
+            )
         )
     used_ids = {section.section_id for section in sections}
     for index, heading in enumerate(headings):
@@ -68,7 +73,13 @@ def extract_paper_sections(markdown: str) -> list[PaperSection]:
         end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
         content = text[heading.start() : end].strip()
         if content:
-            sections.append(PaperSection(section_id=section_id, content=content))
+            sections.append(
+                PaperSection(
+                    section_id=section_id,
+                    title=title,
+                    content=content,
+                )
+            )
             used_ids.add(section_id)
     return sections
 

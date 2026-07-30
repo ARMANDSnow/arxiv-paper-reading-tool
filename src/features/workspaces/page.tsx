@@ -228,14 +228,6 @@ function BuildProgress({
       : ["render", "completed"].includes(job.phase ?? "") || job.status === "completed"
         ? "done"
         : "idle"
-  const renderState: ProgressState =
-    job.phase === "render" && active
-      ? "active"
-      : job.status === "completed"
-        ? "done"
-        : job.status === "failed"
-          ? "failed"
-          : "idle"
   const headerFields = job.header_spec?.fields ?? []
   const specLabel = job.header_mode === "auto"
     ? specState === "active"
@@ -276,14 +268,12 @@ function BuildProgress({
             <BuildTaskProgress key={task.id} workspaceId={workspaceId} task={task} job={job} />
           ))}
         </div>
-        <ProgressRow state={renderState}>
-          {renderState === "active"
-            ? "正在汇总 Workspace 一级索引"
-            : renderState === "done"
-              ? "已生成 Workspace 一级索引"
-              : renderState === "failed"
-                ? "汇总 Workspace 一级索引失败"
-                : "等待汇总 Workspace 一级索引"}
+        <ProgressRow state={job.status === "failed" ? "failed" : job.status === "completed" ? "done" : "idle"}>
+          {job.status === "failed"
+            ? "Workspace 论文索引构建失败"
+            : job.status === "completed"
+              ? "Workspace 论文索引已完成"
+              : "等待论文索引任务完成"}
         </ProgressRow>
       </div>
     </details>
@@ -508,8 +498,11 @@ function WorkspaceIndexCard({
   const isRunning = buildJob?.status === "running" || buildJob?.status === "retry_wait"
   const isBuilding = isQueued || isRunning
   const buildFailed = buildJob?.status === "failed"
+  const completedPaperCount = index?.paper_indexes.filter(
+    (item) => item.status === "completed",
+  ).length ?? 0
 
-  let label = "L1 尚未构建"
+  let label = "尚未构建 Workspace 论文索引"
   if (indexQuery.isPending || buildJobQuery.isPending) {
     label = "正在检查索引状态"
   } else if (isQueued) {
@@ -519,12 +512,11 @@ function WorkspaceIndexCard({
   } else if (buildFailed) {
     label = "三级索引构建失败"
   } else if (index?.status === "stale") {
-    label = "L1 已过期，需要重建"
-  } else if (index?.status === "completed" && index.error) {
-    const completedCount = index.paper_indexes.filter((item) => item.status === "completed").length
-    label = `L1 已生成 · ${completedCount}/${index.paper_count} 篇论文索引可用`
-  } else if (index?.status === "completed") {
-    label = `L1 已就绪 · ${index.paper_count} 篇论文`
+    label = "Workspace 论文索引已过期，需要重建"
+  } else if (completedPaperCount > 0 && completedPaperCount < (index?.paper_count ?? 0)) {
+    label = `${completedPaperCount}/${index?.paper_count ?? 0} 篇 Workspace 论文索引可用`
+  } else if (completedPaperCount > 0) {
+    label = `Workspace 论文索引已就绪 · ${index?.paper_count ?? completedPaperCount} 篇论文`
   }
 
   async function handleBuildIndex() {
@@ -667,7 +659,7 @@ function WorkspaceIndexCard({
 
         {indexQuery.isError ? (
           <p className="text-xs text-destructive">
-            {indexQuery.error instanceof Error ? indexQuery.error.message : "无法读取 L1 索引状态"}
+            {indexQuery.error instanceof Error ? indexQuery.error.message : "无法读取 Workspace 论文索引状态"}
           </p>
         ) : null}
         {buildJobQuery.isError ? (
@@ -686,10 +678,10 @@ function WorkspaceIndexCard({
           </p>
         ) : null}
 
-        {index?.status === "completed" ? (
+        {index?.paper_indexes?.length ? (
           <details className="rounded-lg border bg-muted/20 p-3">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
-              <p className="text-sm font-medium">Workspace 一级索引</p>
+              <p className="text-sm font-medium">Workspace 论文索引</p>
               <span className="text-xs text-muted-foreground">
                 {index.paper_indexes.filter((paper) => paper.status === "completed").length}/{index.paper_count} 篇可用
               </span>
@@ -703,14 +695,6 @@ function WorkspaceIndexCard({
                   onOpenSection={setSectionTarget}
                 />
               ))}
-              {index.index_markdown ? (
-                <details className="text-xs text-muted-foreground">
-                  <summary className="cursor-pointer select-none">查看原始 L1 Workspace Context Index</summary>
-                  <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">
-                    {index.index_markdown}
-                  </pre>
-                </details>
-              ) : null}
             </div>
           </details>
         ) : null}

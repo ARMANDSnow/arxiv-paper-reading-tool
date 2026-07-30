@@ -46,6 +46,20 @@ export type PaperPreparation = {
   updated_at?: string | null;
 };
 
+export type PaperL1Overview = {
+  paper_id?: number;
+  source_hash?: string | null;
+  overview?: string | null;
+  status: "not_ready" | "queued" | "running" | "completed" | "failed";
+  attempt_count?: number;
+  max_attempts?: number;
+  error_code?: string | null;
+  error_message?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  completed_at?: string | null;
+};
+
 export type PaperUpload = {
   visibility: "private" | "public";
   provenance: "user_upload" | "legacy_upload";
@@ -77,6 +91,7 @@ export type Paper = {
   concepts?: Concept[];
   notes?: Note[];
   document?: PaperDocument | null;
+  paper_l1?: PaperL1Overview | null;
   summaries?: PaperSummary[];
 };
 
@@ -95,6 +110,7 @@ export type PaperDocument = {
 export type PaperSection = {
   paper_id: number;
   section_id: string;
+  title: string;
   content: string;
 };
 

@@ -32,7 +32,6 @@ from ..agent.subagent.index_builder import build_paper_index_with_agent
 from ..agent.subagent.header_spec_designer import design_workspace_header_spec_with_agent
 from ..context.indexes import (
     ensure_workspace_context_spec,
-    render_workspace_context_index_from_completed,
     workspace_scope_snapshot,
 )
 from ..context.specs import (
@@ -50,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 
 class WorkspaceBuildExecutor:
-    """Durable, bounded-concurrency Workspace L1/L2 builder supervisor."""
+    """Durable, bounded-concurrency Workspace-specific L2 builder supervisor."""
 
     def __init__(
         self,
@@ -234,9 +233,6 @@ class WorkspaceBuildExecutor:
             ).fetchone()
             if remaining is not None and int(remaining[0]) > 0:
                 raise RuntimeError("workspace_build_tasks_not_terminal")
-            update_workspace_build_phase(
-                conn, job_id=job_id, worker_id=self.worker_id, lease_generation=generation, phase="render"
-            )
             terminal_failures = conn.execute(
                 "SELECT paper_id, error FROM workspace_paper_index_tasks WHERE job_id = ? AND status = 'failed'",
                 (job_id,),
@@ -245,13 +241,6 @@ class WorkspaceBuildExecutor:
                 f"paper:{int(row['paper_id'])} {str(row['error'] or 'paper_index_failed')}"
                 for row in terminal_failures
             ]
-            render_workspace_context_index_from_completed(
-                conn,
-                workspace_id=workspace_id,
-                user_id=user_id,
-                failures=sorted(set(failures)),
-            )
-
             finish_workspace_build_job(
                 conn,
                 job_id=job_id,

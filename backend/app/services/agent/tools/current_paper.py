@@ -12,6 +12,9 @@ from .registry import AgentToolContext, CurrentPaperOverviewInput, CurrentPaperS
 
 
 def _section_title(section: dict[str, Any]) -> str:
+    persisted_title = str(section.get("title") or "").strip()
+    if persisted_title:
+        return persisted_title[:240]
     for line in str(section["content"]).splitlines():
         candidate = line.strip().lstrip("#").strip()
         if candidate:

@@ -26,6 +26,14 @@ from ...services.papers import (
     register_uploaded_paper,
     resolve_pdf,
 )
+from ...services.paper_l1_overviews import (
+    queue_missing_paper_l1_overviews,
+    queue_paper_l1_overview,
+)
+from ...repositories.paper_l1_overviews import (
+    get_paper_l1_overview,
+    serialize_paper_l1_overview,
+)
 from ...services.remote_pdf import RemotePdfError, default_asset_store
 from ...repositories.paper_sections import get_paper_section, list_paper_sections
 from ..schemas import UploadVisibilityRequest
@@ -111,6 +119,19 @@ def papers(
     return {"items": items, "count": len(items)}
 
 
+@router.post("/l1-overviews/backfill", status_code=status.HTTP_202_ACCEPTED)
+def backfill_paper_l1_overviews(
+    request: Request,
+    user: CurrentUser,
+) -> dict[str, int]:
+    with connect() as conn:
+        result = queue_missing_paper_l1_overviews(conn, user_id=user.id)
+    executor = getattr(request.app.state, "paper_l1_overview_executor", None)
+    if executor is not None and result["queued_count"]:
+        executor.wake()
+    return result
+
+
 @router.get("/{paper_id}")
 def paper_detail(paper_id: int, user: CurrentUser) -> dict[str, Any]:
     with connect() as conn:
@@ -130,7 +151,8 @@ def paper_sections(paper_id: int, user: CurrentUser) -> dict[str, Any]:
                 {
                     "paper_id": int(section["paper_id"]),
                     "section_id": str(section["section_id"]),
-                    "title": str(section["content"]).splitlines()[0][:240],
+                    "title": str(section["title"]),
+                    "content": str(section["content"]),
                 }
                 for section in list_paper_sections(conn, paper_id)
             ]
@@ -256,6 +278,40 @@ def parse_document(
     if executor is not None:
         executor.wake()
     return result
+
+
+@router.get("/{paper_id}/l1-overview")
+def paper_l1_overview(paper_id: int, user: CurrentUser) -> dict[str, Any]:
+    with connect() as conn:
+        if not can_access_paper(conn, paper_id, user.id):
+            raise HTTPException(status_code=404, detail="paper not found")
+        return serialize_paper_l1_overview(get_paper_l1_overview(conn, paper_id))
+
+
+@router.post("/{paper_id}/l1-overview/build", status_code=status.HTTP_202_ACCEPTED)
+def build_paper_l1_overview(
+    paper_id: int,
+    request: Request,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    with connect() as conn:
+        if not can_access_paper(conn, paper_id, user.id):
+            raise HTTPException(status_code=404, detail="paper not found")
+        paper = conn.execute(
+            "SELECT asset_id FROM papers WHERE id = ?",
+            (paper_id,),
+        ).fetchone()
+        if paper is None or not paper["asset_id"]:
+            raise HTTPException(status_code=409, detail="paper PDF is not available")
+        result = queue_paper_l1_overview(
+            conn,
+            paper_id=paper_id,
+            source_hash=str(paper["asset_id"]).removeprefix("sha256:"),
+        )
+    executor = getattr(request.app.state, "paper_l1_overview_executor", None)
+    if executor is not None:
+        executor.wake()
+    return serialize_paper_l1_overview(result)
 
 
 @router.post("/{paper_id}/summaries")

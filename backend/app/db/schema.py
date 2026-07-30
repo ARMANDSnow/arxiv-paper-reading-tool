@@ -20,6 +20,9 @@ from .migrations import (
     V14_MIGRATION,
     V15_MIGRATION,
     V16_MIGRATION,
+    V17_MIGRATION,
+    V18_MIGRATION,
+    V19_MIGRATION,
     apply_migrations,
 )
 from .migrations.v10 import PAPER_PROCESSING_SCHEMA_SQL
@@ -27,7 +30,7 @@ from .migrations.v14 import create_fresh_task3_schema
 from .migrations.v15 import create_fresh_project_collection_schema
 
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 19
 
 
 class IncompatibleSchemaError(RuntimeError):
@@ -129,6 +132,7 @@ def _assert_context_index_schema(conn: sqlite3.Connection) -> None:
     verifications = _column_signature(conn, "chat_claim_verifications")
     build_jobs = _column_signature(conn, "workspace_build_jobs")
     paper_tasks = _column_signature(conn, "workspace_paper_index_tasks")
+    paper_l1 = _column_signature(conn, "paper_l1_overviews")
     specs_fks = _foreign_key_signature(conn, "workspace_context_specs")
     workspace_paper_fks = _foreign_key_signature(conn, "workspace_paper_indexes")
     index_fks = _foreign_key_signature(conn, "workspace_context_indexes")
@@ -137,6 +141,7 @@ def _assert_context_index_schema(conn: sqlite3.Connection) -> None:
     verification_fks = _foreign_key_signature(conn, "chat_claim_verifications")
     build_job_fks = _foreign_key_signature(conn, "workspace_build_jobs")
     paper_task_fks = _foreign_key_signature(conn, "workspace_paper_index_tasks")
+    paper_l1_fks = _foreign_key_signature(conn, "paper_l1_overviews")
     expected_specs = {
         "workspace_id": ("TEXT", 0, 1),
         "spec_version": ("INTEGER", 1, 0),
@@ -247,6 +252,23 @@ def _assert_context_index_schema(conn: sqlite3.Connection) -> None:
         "updated_at": ("TEXT", 1, 0),
         "completed_at": ("TEXT", 0, 0),
     }
+    expected_paper_l1 = {
+        "paper_id": ("INTEGER", 0, 1),
+        "source_hash": ("TEXT", 1, 0),
+        "overview": ("TEXT", 0, 0),
+        "status": ("TEXT", 1, 0),
+        "attempt_count": ("INTEGER", 1, 0),
+        "max_attempts": ("INTEGER", 1, 0),
+        "error_code": ("TEXT", 0, 0),
+        "error_message": ("TEXT", 0, 0),
+        "created_at": ("TEXT", 1, 0),
+        "updated_at": ("TEXT", 1, 0),
+        "completed_at": ("TEXT", 0, 0),
+        "priority": ("INTEGER", 1, 0),
+        "lease_owner": ("TEXT", 0, 0),
+        "lease_generation": ("INTEGER", 1, 0),
+        "lease_expires_at": ("TEXT", 0, 0),
+    }
     if (
         specs != expected_specs
         or workspace_papers != expected_workspace_papers
@@ -256,6 +278,7 @@ def _assert_context_index_schema(conn: sqlite3.Connection) -> None:
         or verifications != expected_verifications
         or build_jobs != expected_build_jobs
         or paper_tasks != expected_paper_tasks
+        or paper_l1 != expected_paper_l1
         or ("workspace_id", "workspaces", "id", "CASCADE") not in specs_fks
         or not {
             ("workspace_id", "workspaces", "id", "CASCADE"),
@@ -280,6 +303,7 @@ def _assert_context_index_schema(conn: sqlite3.Connection) -> None:
             ("workspace_id", "workspaces", "id", "CASCADE"),
             ("paper_id", "papers", "id", "CASCADE"),
         }.issubset(paper_task_fks)
+        or ("paper_id", "papers", "id", "CASCADE") not in paper_l1_fks
     ):
         raise IncompatibleSchemaError(
             f"Database tiered context schema does not match version {SCHEMA_VERSION}; "
@@ -359,6 +383,7 @@ def _assert_schema_compatible(conn: sqlite3.Connection) -> None:
         != {
             "paper_id": ("INTEGER", 1, 1),
             "section_id": ("TEXT", 1, 2),
+            "title": ("TEXT", 1, 0),
             "content": ("TEXT", 1, 0),
         }
         or ("paper_id", "papers", "id", "CASCADE") not in section_fks
@@ -468,7 +493,7 @@ def _assert_schema_compatible(conn: sqlite3.Connection) -> None:
 def init_schema(conn: sqlite3.Connection) -> None:
     tables = _schema_tables(conn)
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    if tables and version in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}:
+    if tables and version in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}:
         apply_migrations(
             conn,
             [
@@ -486,6 +511,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
                 V14_MIGRATION,
                 V15_MIGRATION,
                 V16_MIGRATION,
+                V17_MIGRATION,
+                V18_MIGRATION,
+                V19_MIGRATION,
             ],
             target_version=SCHEMA_VERSION,
         )
@@ -589,6 +617,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS paper_sections (
             paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
             section_id TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
             content TEXT NOT NULL,
             PRIMARY KEY (paper_id, section_id)
         );
@@ -737,6 +766,11 @@ def init_schema(conn: sqlite3.Connection) -> None:
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_build_jobs'"
     ).fetchone():
         create_fresh_task3_schema(conn)
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'paper_l1_overviews'"
+    ).fetchone():
+        V17_MIGRATION.apply(conn)
+        V18_MIGRATION.apply(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     _assert_schema_compatible(conn)
     conn.commit()

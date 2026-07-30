@@ -10,6 +10,7 @@ import {
   NotebookPen,
   PanelLeft,
   Plus,
+  RefreshCw,
   Sparkles,
   Star,
 } from "lucide-react"
@@ -31,9 +32,11 @@ import { Textarea } from "@/components/ui/textarea"
 import {
   useAddNoteMutation,
   useAddResearchProjectItemsMutation,
+  useBuildPaperL1OverviewMutation,
   useFavoriteMutation,
   useGeneratePaperSummaryMutation,
   usePaperContextIndexQuery,
+  usePaperL1OverviewQuery,
   usePaperSectionsQuery,
   usePaperQuery,
   useParsePaperDocumentMutation,
@@ -59,7 +62,9 @@ export function PaperDetailPage() {
   const projectsQuery = useResearchProjectsQuery("active")
   const sectionsQuery = usePaperSectionsQuery(id, paperQuery.data?.preparation.status === "ready")
   const paperIndexQuery = usePaperContextIndexQuery(id, paperQuery.data?.preparation.status === "ready")
+  const paperL1Query = usePaperL1OverviewQuery(id, paperQuery.data?.document?.status === "completed")
   const favoriteMutation = useFavoriteMutation()
+  const buildPaperL1 = useBuildPaperL1OverviewMutation(id)
   const parseMutation = useParsePaperDocumentMutation()
   const summaryMutation = useGeneratePaperSummaryMutation()
   const addNoteMutation = useAddNoteMutation()
@@ -114,6 +119,7 @@ export function PaperDetailPage() {
   const pdfUrl = paper.pdf.view_url
   const busy = favoriteMutation.isPending || parseMutation.isPending || summaryMutation.isPending || addNoteMutation.isPending || addToProjectMutation.isPending
   const paperIndex = paperIndexQuery.data
+  const paperL1 = paperL1Query.data ?? paper?.paper_l1
 
   const onParse = async () => {
     try {
@@ -130,6 +136,19 @@ export function PaperDetailPage() {
       toast.success(currentSummary ? "已生成新的概要版本。" : "论文概要已生成。")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "概要生成失败")
+    }
+  }
+
+  const onRetryPaperL1 = async () => {
+    try {
+      await buildPaperL1.mutateAsync()
+      toast.success("\u68c0\u7d22\u6458\u8981\u5df2\u52a0\u5165\u751f\u6210\u961f\u5217\u3002")
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "\u63d0\u4ea4\u68c0\u7d22\u6458\u8981\u751f\u6210\u4efb\u52a1\u5931\u8d25",
+      )
     }
   }
 
@@ -183,6 +202,27 @@ export function PaperDetailPage() {
               <Badge className="rounded-full bg-primary/10 text-primary hover:bg-primary/10">{paper.primary_category}</Badge>
               <PreparationBadge status={paper.preparation.status} />
               {documentReady ? <Badge variant="secondary" className="rounded-full">全文 {paper.document?.token_count.toLocaleString()} tokens</Badge> : null}
+              {documentReady ? (
+                paperL1Query.isPending && !paperL1 ? (
+                  <Badge variant="outline" className="rounded-full">
+                    <Loader2 className="size-3 animate-spin" />
+                    {"\u6b63\u5728\u8bfb\u53d6\u68c0\u7d22\u6458\u8981\u72b6\u6001"}
+                  </Badge>
+                ) : paperL1?.status === "completed" ? (
+                  <Badge variant="secondary" className="rounded-full">
+                    {"\u68c0\u7d22\u6458\u8981\u5df2\u751f\u6210"}
+                  </Badge>
+                ) : paperL1?.status === "failed" ? (
+                  <Badge variant="destructive" className="rounded-full">
+                    {"\u68c0\u7d22\u6458\u8981\u751f\u6210\u5931\u8d25"}
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="rounded-full">
+                    <Loader2 className="size-3 animate-spin" />
+                    {"\u6b63\u5728\u751f\u6210\u68c0\u7d22\u6458\u8981"}
+                  </Badge>
+                )
+              ) : null}
             </div>
             <h1 className="text-2xl font-semibold leading-tight md:text-3xl">{paper.title}</h1>
             <p className="line-clamp-3 max-w-5xl text-sm leading-6 text-muted-foreground">{paper.abstract}</p>
@@ -200,6 +240,17 @@ export function PaperDetailPage() {
             <Button className="min-h-11" onClick={onSummary} disabled={busy || !documentReady}>
               {summaryMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}{currentSummary ? "重新生成概要" : "生成概要"}
             </Button>
+            {documentReady && paperL1?.status === "failed" ? (
+              <Button
+                variant="outline"
+                className="min-h-11"
+                onClick={onRetryPaperL1}
+                disabled={buildPaperL1.isPending}
+              >
+                {buildPaperL1.isPending ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+                {"\u91cd\u8bd5\u751f\u6210\u68c0\u7d22\u6458\u8981"}
+              </Button>
+            ) : null}
             {paper.pdf.download_url ? <Button asChild variant="outline" size="icon" className="size-11"><a href={paper.pdf.download_url} aria-label="下载 PDF"><Download className="size-4" /></a></Button> : null}
             {paper.source_url ? <Button asChild variant="outline" size="icon" className="size-11"><a href={paper.source_url} target="_blank" rel="noreferrer" aria-label="来源页面"><ExternalLink className="size-4" /></a></Button> : null}
           </div>
@@ -217,6 +268,12 @@ export function PaperDetailPage() {
       </Card>
 
       {paper.preparation.status === "failed" ? <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">全文加工失败：{paper.preparation.error_message ?? paper.document?.error ?? "未知错误"}</div> : null}
+      {documentReady && paperL1?.status === "failed" ? (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+          {"\u68c0\u7d22\u6458\u8981\u751f\u6210\u5931\u8d25\uff1a"}
+          {paperL1.error_message || "\u8bf7\u91cd\u8bd5\u3002"}
+        </div>
+      ) : null}
 
       <div className={cn("grid min-h-[620px] gap-4", layout === "split" && "xl:grid-cols-2")}>
         {layout !== "chat" ? (

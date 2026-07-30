@@ -4,6 +4,8 @@
 
 ## Current Status
 
+- 2026-07-30：`codex/simple-paper-chat` 已合入最新 `origin/main`（`ebd3bd6`）并完成冲突适配。Paper Chat 保持当前论文专用、无 Workspace/L1/L2 依赖；Workspace/Main Chat 保留 main 最新上下文与工具逻辑。Paper Chat 回归 3 passed，Workspace/section 回归 7 passed，Python 编译与前端 build 通过；完整 pytest 仍受既有 `research_tools` 导入问题阻塞。
+
 - 2026-07-30 完成 Iter25：单篇 Paper Chat 改为只围绕 thread 绑定的当前论文回答，不再绑定 Workspace 或经过 L1/L2。服务端向模型注入可信 `paper_ref/title/source/source_id`，并只暴露不接受 `paper_id` 参数的当前论文概况与章节读取工具；未解析、无权限和不存在章节均 fail closed。Main Chat 与 Workspace Chat 分支保持不变。定向回归 6 passed、本轮模块 strict mypy、前端 build 与 `git diff --check` 通过；全量 pytest/mypy 仍分别被仓库既有的已删除 `research_tools` / `research.py` 引用阻断。详见 `docs/iterations/iteration_iter25_simple-paper-chat.md`。
 - 2026-07-30 完成 Iter24：研究项目“添加更多论文”会携带 `project_id` 进入论文库；列表和卡片视图支持单选、多选、全选当前已加载结果与一次批量加入，已加入论文不可重复选择。论文详情页支持选择任一进行中的项目并加入单篇论文，backlinks 会即时刷新所属项目。批量写入使用单事务、一次 revision 更新并拒绝归档项目。专项后端测试 3 passed，前端生产 build、`git diff --check` 与隔离浏览器全链路通过，console error 为 0。全量测试仍被 `test_core.py` 导入已删除 `research_tools` 的仓库既有问题阻断；strict mypy 仅报 `projects.py:26` 的既有返回类型问题。详见 `docs/iterations/iteration_iter24_project-paper-bulk-add.md`。
 - 2026-07-29 完成 Iter23：普通文字型 PDF 先使用 `pypdf` 快速提取，通过文字量、有效页面、字符质量和论文结构门槛后直接落库，质量不合格自动回退关闭 OCR/表格重建的 Docling。固定 5/9/13/25 页的 4 篇本地论文实测均成功：批量总耗时 93.071→4.002 秒（减少 95.7%），中位单篇 21.154→0.827 秒，吞吐量 2.579→59.973 篇/分钟（23.3 倍）。相关回归 17 passed，本次服务 strict mypy、前端 build 与 diff check 通过；全量 pytest/mypy 仍被仓库已有的已删除符号/文件引用阻断。详见 `docs/iterations/iteration_iter23_pdf-fast-parser-benchmark.md` 与 `evaluation/reports/pdf_parsing_comparison.md`。

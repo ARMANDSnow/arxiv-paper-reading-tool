@@ -358,6 +358,7 @@ def list_papers(
 
 def get_paper_detail(conn: sqlite3.Connection, paper_id: int, user_id: int = 1) -> dict[str, Any] | None:
     from .paper_processing import processing_projection
+    from .paper_l1_overviews import get_paper_l1_overview, serialize_paper_l1_overview
     from .uploads import paper_is_accessible, upload_metadata_for_user
 
     if not paper_is_accessible(conn, paper_id, user_id):
@@ -416,4 +417,5 @@ def get_paper_detail(conn: sqlite3.Connection, paper_id: int, user_id: int = 1) 
     paper["notes"] = [dict(item) for item in notes]
     paper["document"] = dict(document) if document else None
     paper["summaries"] = [dict(item) for item in summaries]
+    paper["paper_l1"] = serialize_paper_l1_overview(get_paper_l1_overview(conn, paper_id))
     return paper

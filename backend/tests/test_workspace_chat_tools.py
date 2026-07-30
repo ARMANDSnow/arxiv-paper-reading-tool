@@ -57,7 +57,7 @@ def _tool_call(call_id: str) -> dict[str, Any]:
     }
 
 
-def test_workspace_chat_does_not_expose_workspace_metadata_search() -> None:
+def test_workspace_chat_injects_l2_and_exposes_l3_navigation_and_local_search() -> None:
     registry = build_agent_tool_registry(
         AgentToolContext(
             session_id="workspace-chat-test",
@@ -72,13 +72,43 @@ def test_workspace_chat_does_not_expose_workspace_metadata_search() -> None:
         for schema in registry.schemas()
     }
 
-    assert "search_paper_from_workspace" not in tool_names
-    assert {
-        "read_workspace_index",
-        "read_paper_index",
+    assert tool_names == {
         "list_paper_sections",
         "read_paper_section",
-    } <= tool_names
+        "search_papers_from_local",
+    }
+
+
+def test_workspace_l3_validation_returns_actionable_field_errors() -> None:
+    registry = build_agent_tool_registry(
+        AgentToolContext(
+            session_id="workspace-chat-validation-test",
+            user_id=1,
+            workspace_id="workspace-test",
+        ),
+        profile="normal",
+    )
+
+    result = registry.invoke(
+        "read_paper_section",
+        {"paper_id": 0, "section_id": ""},
+    )
+
+    assert result["error"] == "tool_input_invalid"
+    assert result["details"] == [
+        {
+            "path": "paper_id",
+            "message": "Input should be greater than or equal to 1",
+            "type": "greater_than_equal",
+            "context": {"ge": 1},
+        },
+        {
+            "path": "section_id",
+            "message": "String should have at least 1 character",
+            "type": "string_too_short",
+            "context": {"min_length": 1},
+        },
+    ]
 
 
 def test_failed_tool_calls_do_not_consume_successful_repeat_signature() -> None:
