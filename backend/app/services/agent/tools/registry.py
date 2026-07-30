@@ -22,11 +22,21 @@ class ArxivSearchInput(AgentToolInput):
     limit: int = Field(default=8, ge=1, le=20)
 
 
+class LocalPaperSearchInput(AgentToolInput):
+    query: str = Field(min_length=1, max_length=500)
+    top_k: int = Field(default=5, ge=1, le=10)
+
+
 class PaperReadInput(AgentToolInput):
     paper_ref: str = Field(min_length=3, max_length=160)
 
 
 class PaperSectionReadInput(PaperReadInput):
+    section_id: str = Field(min_length=1, max_length=160)
+
+
+class WorkspacePaperSectionReadInput(AgentToolInput):
+    paper_id: int = Field(ge=1)
     section_id: str = Field(min_length=1, max_length=160)
 
 
@@ -92,17 +102,50 @@ class AgentToolRegistry:
 
         definition = self._definitions.get(name)
         if definition is None:
-            return {"error": "unknown_tool"}
+            return {
+                "error": "unknown_tool",
+                "details": [{"path": "", "message": "The requested tool is unavailable.", "type": "unknown_tool"}],
+            }
         try:
             payload = definition.input_model.model_validate(arguments)
-        except ValidationError:
-            return {"error": "tool_input_invalid"}
+        except ValidationError as exc:
+            details: list[dict[str, Any]] = []
+            for error in exc.errors(include_url=False)[:8]:
+                detail: dict[str, Any] = {
+                    "path": ".".join(str(part) for part in error.get("loc", ())),
+                    "message": str(error.get("msg") or "Invalid value"),
+                    "type": str(error.get("type") or "validation_error"),
+                }
+                context = error.get("ctx")
+                if isinstance(context, dict):
+                    safe_context = {
+                        key: value
+                        for key, value in context.items()
+                        if key in {"min_length", "max_length", "ge", "le"}
+                        and isinstance(value, int | float | str)
+                    }
+                    if safe_context:
+                        detail["context"] = safe_context
+                details.append(detail)
+            return {"error": "tool_input_invalid", "details": details}
         try:
             return definition.handler(self.context, payload)
         except ValueError as exc:
             code = str(exc)
             if not re.fullmatch(r"[a-z][a-z0-9_]{2,80}", code):
                 code = "tool_execution_failed"
-            return {"error": code}
-        except Exception:
-            return {"error": "tool_execution_failed"}
+            return {
+                "error": code,
+                "details": [{"path": "", "message": str(exc)[:500], "type": "business_rule"}],
+            }
+        except Exception as exc:
+            return {
+                "error": "tool_execution_failed",
+                "details": [
+                    {
+                        "path": "",
+                        "message": f"{type(exc).__name__}: tool execution failed",
+                        "type": "unexpected_error",
+                    }
+                ],
+            }

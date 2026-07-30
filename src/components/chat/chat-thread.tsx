@@ -15,6 +15,7 @@ import {
 } from "@assistant-ui/react"
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown"
 import { useQueryClient } from "@tanstack/react-query"
+import { useNavigate } from "react-router"
 import {
   Check,
   ChevronLeft,
@@ -34,7 +35,14 @@ import { toast } from "sonner"
 import { API_BASE, fetchChatMessages, updateChatThreadHead } from "@/api"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { queryKeys, useUpdateChatThreadWorkspaceMutation, useWorkspacesQuery } from "@/lib/query-hooks"
+import {
+  queryKeys,
+  useBuildWorkspaceContextIndexMutation,
+  useLatestWorkspaceBuildJobQuery,
+  useUpdateChatThreadWorkspaceMutation,
+  useWorkspaceContextIndexQuery,
+  useWorkspacesQuery,
+} from "@/lib/query-hooks"
 import type { ChatContentPart, ChatThread, ChatToolCallPart } from "@/types"
 
 type ChatThreadProps = {
@@ -406,12 +414,81 @@ function Composer({ placeholder, hero = false, workspaceSelectionEnabled, worksp
   )
 }
 
+function WorkspaceL2Notice({ workspaceId }: { workspaceId: string }) {
+  const navigate = useNavigate()
+  const indexQuery = useWorkspaceContextIndexQuery(workspaceId)
+  const buildJobQuery = useLatestWorkspaceBuildJobQuery(workspaceId)
+  const buildIndex = useBuildWorkspaceContextIndexMutation(workspaceId)
+  const paperIndexes = indexQuery.data?.paper_indexes ?? []
+  const missingCount = Math.max(
+    0,
+    (indexQuery.data?.paper_count ?? 0) -
+      paperIndexes.filter((item) => item.status === "completed").length,
+  )
+  const isBuilding = ["queued", "running", "retry_wait"].includes(
+    buildJobQuery.data?.status ?? "",
+  )
+  const savedHeaderSpec = buildJobQuery.data?.header_spec
+  const canReuseHeaderSpec = Boolean(savedHeaderSpec?.fields.length)
+
+  if (indexQuery.isPending || missingCount === 0) {
+    return null
+  }
+
+  const handleBuild = async () => {
+    if (!canReuseHeaderSpec) {
+      navigate("/workspaces")
+      return
+    }
+    try {
+      await buildIndex.mutateAsync({
+        header_mode: buildJobQuery.data?.header_mode ?? "default",
+        ...(buildJobQuery.data?.header_mode === "custom"
+          ? { header_fields: savedHeaderSpec?.fields }
+          : {}),
+      })
+      toast.success("\u5df2\u52a0\u5165 Workspace \u7d22\u5f15\u6784\u5efa\u961f\u5217\u3002")
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "\u63d0\u4ea4 Workspace \u7d22\u5f15\u6784\u5efa\u4efb\u52a1\u5931\u8d25",
+      )
+    }
+  }
+
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 border-b bg-amber-50/70 px-3 py-2 text-sm dark:bg-amber-950/20">
+      <p className="text-muted-foreground">
+        {"\u5f53\u524d Workspace \u6709 "}
+        <strong className="font-medium text-foreground">{missingCount}</strong>
+        {" \u7bc7\u8bba\u6587\u7f3a\u5c11\u53ef\u7528\u7684 L2 \u7d22\u5f15\uff1b\u4ecd\u53ef\u7ee7\u7eed\u5bf9\u8bdd\u3002"}
+      </p>
+      <Button
+        size="sm"
+        variant="outline"
+        className="min-h-9"
+        disabled={buildIndex.isPending || isBuilding}
+        onClick={() => void handleBuild()}
+      >
+        {buildIndex.isPending || isBuilding ? <RefreshCw className="size-3.5 animate-spin" /> : null}
+        {isBuilding
+          ? "\u6b63\u5728\u6784\u5efa\u7d22\u5f15"
+          : canReuseHeaderSpec
+            ? "\u6784\u5efa\u672a\u5b8c\u6210\u7d22\u5f15"
+            : "\u9009\u62e9\u6784\u5efa\u65b9\u5f0f"}
+      </Button>
+    </div>
+  )
+}
+
 function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspaceSelectionEnabled = false, workspaceId, onWorkspaceChange }: Omit<ChatThreadProps, "thread"> & { workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
   const messageCount = useAuiState((state) => state.thread.messages.length)
 
   if (hero && messageCount === 0) {
     return (
       <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+        {workspaceId ? <WorkspaceL2Notice workspaceId={workspaceId} /> : null}
         <div className="m-auto grid w-full gap-7 px-4 py-12">
           <div className="mx-auto grid max-w-2xl gap-3 text-center">
             <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">{emptyTitle}</h1>
@@ -426,6 +503,7 @@ function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspac
 
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+      {workspaceId ? <WorkspaceL2Notice workspaceId={workspaceId} /> : null}
       <ThreadPrimitive.Viewport className="flex min-h-0 flex-1 flex-col overflow-y-auto py-3">
         <ThreadPrimitive.Empty>
           <div className="m-auto grid max-w-sm gap-2 px-6 text-center">

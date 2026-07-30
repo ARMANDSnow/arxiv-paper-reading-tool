@@ -21,6 +21,7 @@ from backend.app.services.context.indexes import (
     submit_paper_index_draft_v1,
 )
 from backend.app.services.context.specs import default_context_spec
+from backend.app.services.conversations import _workspace_l2_system_context
 from backend.tests.fixtures import populate_test_library
 
 
@@ -177,7 +178,7 @@ def test_v1_submission_persists_server_resolved_quote_sources() -> None:
         VALUES (1, 'Test User', 'test_user', '!unit-test-only', 1)
         """
     )
-    paper_id = populate_test_library(conn)[0]
+    paper_id, missing_paper_id, _ = populate_test_library(conn)
     source_hash = "a" * 64
     exact_source = "Exact source sentence from the first section is long enough."
     fuzzy_source = (
@@ -201,6 +202,7 @@ def test_v1_submission_persists_server_resolved_quote_sources() -> None:
     )
     project = create_project(conn, 1, "V1 quote source project", "test")
     add_project_item(conn, str(project["id"]), 1, "paper", paper_id=paper_id)
+    add_project_item(conn, str(project["id"]), 1, "paper", paper_id=missing_paper_id)
     workspace = create_workspace(
         conn,
         user_id=1,
@@ -261,6 +263,20 @@ def test_v1_submission_persists_server_resolved_quote_sources() -> None:
     assert json.loads(str(current["raw_markdown"])) == raw
     readable = read_paper_context_index(conn, str(workspace["id"]), paper_id, 1)
     assert [entry["section_id"] for entry in readable["entries"]] == ["first", "second"]
+
+    chat_context = _workspace_l2_system_context(
+        conn,
+        workspace_id=str(workspace["id"]),
+        user_id=1,
+    )
+    assert f"Paper ID: {paper_id}" in chat_context
+    assert "Mixed sources" in chat_context
+    assert f'Section: first' in chat_context
+    assert "This test paper evaluates source-aware quote matching" not in chat_context
+    assert "Abstract:" not in chat_context
+    assert "match_score" not in chat_context
+    assert f"Paper {missing_paper_id}:" in chat_context
+    assert "Papers without an available L2 index:" in chat_context
 
 
 def test_l1_uses_l2_overview_and_falls_back_to_header_fields() -> None:

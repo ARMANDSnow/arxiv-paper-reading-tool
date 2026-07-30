@@ -16,6 +16,7 @@ from .registry import (
     AgentToolContext,
     PaperReadInput,
     PaperSectionReadInput,
+    WorkspacePaperSectionReadInput,
 )
 
 
@@ -202,6 +203,45 @@ def _read_paper_section(context: AgentToolContext, payload: PaperSectionReadInpu
     return {
         "paper_ref": f"paper:{paper_id}",
         "requested_ref": payload.paper_ref,
+        "title": paper.title,
+        "section_id": str(section["section_id"]),
+        "content": str(section["content"]),
+        "source_hash": current_index["source_hash"],
+    }
+
+
+def _read_workspace_paper_section(
+    context: AgentToolContext,
+    payload: WorkspacePaperSectionReadInput,
+) -> dict[str, Any]:
+    if context.workspace_id is None:
+        raise ValueError("workspace_required")
+    paper_id = int(payload.paper_id)
+    with connect() as conn:
+        if not workspace_contains_accessible_paper(
+            conn,
+            context.workspace_id,
+            context.user_id,
+            paper_id,
+        ):
+            raise ValueError("paper_not_in_context_scope")
+        current_index = read_paper_context_index(
+            conn,
+            context.workspace_id,
+            paper_id,
+            context.user_id,
+        )
+        if current_index.get("status") != "completed":
+            raise ValueError("paper_index_not_ready")
+        section = get_paper_section(conn, paper_id, payload.section_id)
+        paper = get_paper_record(conn, paper_id)
+    if section is None:
+        raise ValueError("section_not_found")
+    if paper is None:
+        raise ValueError("paper_not_found")
+    return {
+        "paper_id": paper_id,
+        "paper_ref": f"paper:{paper_id}",
         "title": paper.title,
         "section_id": str(section["section_id"]),
         "content": str(section["content"]),

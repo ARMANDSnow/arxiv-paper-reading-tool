@@ -11,6 +11,7 @@ from .auth.session import MemorySessionStore
 from .config import get_settings
 from .db.schema import init_db
 from .services.paper_processing import PaperProcessingExecutor
+from .services.paper_l1_overviews import PaperL1OverviewExecutor
 from .services.workspace.builds import WorkspaceBuildExecutor
 
 
@@ -20,10 +21,13 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     paper_executor = PaperProcessingExecutor() if settings.paper_processing_enabled else None
     application.state.paper_processing_executor = paper_executor
+    paper_l1_executor = PaperL1OverviewExecutor()
+    application.state.paper_l1_overview_executor = paper_l1_executor
     workspace_executor = WorkspaceBuildExecutor()
     application.state.workspace_build_executor = workspace_executor
     if paper_executor is not None:
         paper_executor.start()
+    paper_l1_executor.start()
     workspace_executor.start()
     try:
         yield
@@ -31,6 +35,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         workspace_executor.stop()
         if paper_executor is not None:
             paper_executor.stop()
+        paper_l1_executor.stop()
 
 
 def create_app() -> FastAPI:

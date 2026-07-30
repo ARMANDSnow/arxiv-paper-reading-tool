@@ -35,6 +35,7 @@ from .documents import (
     mark_document_processing,
 )
 from .remote_pdf import PaperPdfService, RemotePdfError
+from .paper_l1_overviews import queue_paper_l1_overview
 
 
 logger = logging.getLogger(__name__)
@@ -296,6 +297,18 @@ class PaperProcessingExecutor:
                     source_hash,
                     fence=fence,
                 )
+                try:
+                    queue_paper_l1_overview(
+                        conn,
+                        paper_id=paper_id,
+                        source_hash=source_hash,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Could not enqueue global paper L1 overview after PDF download: "
+                        "paper_id=%s",
+                        paper_id,
+                    )
                 update_processing_phase(
                     conn,
                     job_id=str(job["id"]),

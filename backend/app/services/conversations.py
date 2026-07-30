@@ -8,7 +8,10 @@ from uuid import uuid4
 from ..config import get_settings
 from ..repositories.uploads import paper_is_accessible
 from ..repositories.workspaces import workspace_context
-from .context.indexes import workspace_contains_accessible_paper
+from .context.indexes import (
+    get_current_paper_context_index,
+    workspace_contains_accessible_paper,
+)
 from .agent.runtime import run_agent
 from .agent.tools import AgentToolContext, build_agent_tool_registry, skill_catalog
 from .chat_parts import decode_parts, encode_parts, text_parts, tool_call_part
@@ -35,9 +38,90 @@ TIERED_PAPER_SYSTEM_PROMPT = """You are a rigorous paper-reading assistant.
 The paper's full text is never placed into the initial model context. First use read_paper_index (L2) to load the verified readable paper index. Only when the answer needs exact wording, method details, metrics, or results, use read_paper_section (L3) for one complete original Markdown section.
 Do not claim to have read the full paper or used a tool unless that actually happened. Answer in Chinese by default and identify relevant section IDs when relying on original text."""
 
-TIERED_WORKSPACE_PROMPT = """This conversation is bound to a Workspace with persistent tiered context.
-For questions about Workspace papers, first call read_workspace_index (L1). Then call read_paper_index (L2) for the selected paper, and only then call read_paper_section (L3) if original wording, method details, metrics, or results need verification.
-If an index reports not_ready or stale, state that the verified index is unavailable. Do not invent evidence or skip a tier."""
+TIERED_WORKSPACE_PROMPT = """This conversation is bound to a Workspace.
+The verified L2 indexes that are available for this Workspace are already included below.
+Answer from that injected L2 context first. Only call read_paper_section when original wording,
+additional detail, or the complete source section is needed. Do not claim to understand a paper
+listed as lacking an available L2 index."""
+
+
+def _workspace_l2_system_context(
+    conn: sqlite3.Connection,
+    *,
+    workspace_id: str,
+    user_id: int,
+) -> str:
+    workspace = workspace_context(conn, workspace_id, user_id)
+    available: list[str] = []
+    unavailable: list[str] = []
+    for item in workspace.get("items", []):
+        paper_id = int(item["paper_id"])
+        title = str(item["title"])
+        current = get_current_paper_context_index(conn, workspace_id, paper_id, user_id)
+        if current.get("status") != "completed":
+            unavailable.append(f"- Paper {paper_id}: {title}")
+            continue
+        try:
+            draft = json.loads(str(current.get("raw_markdown") or "{}"))
+        except json.JSONDecodeError:
+            unavailable.append(f"- Paper {paper_id}: {title} (legacy L2 needs rebuild)")
+            continue
+        content = draft.get("content")
+        if not isinstance(content, list):
+            unavailable.append(f"- Paper {paper_id}: {title} (legacy L2 needs rebuild)")
+            continue
+        header = current.get("header") if isinstance(current.get("header"), dict) else {}
+        header_lines = [
+            f"- {key}: {value}"
+            for key, value in header.items()
+            if key not in {"Title", "Year", "Venue", "Abstract"}
+        ]
+        topic_lines: list[str] = []
+        for topic in content:
+            if not isinstance(topic, dict):
+                continue
+            title_value = str(topic.get("title") or "").strip()
+            quotes = topic.get("quotes")
+            if not title_value or not isinstance(quotes, list):
+                continue
+            topic_lines.append(f"{len(topic_lines) + 1}. {title_value}")
+            for quote in quotes:
+                if not isinstance(quote, dict):
+                    continue
+                text = str(quote.get("text") or "").strip()
+                section_id = str(quote.get("section_id") or "").strip()
+                if text and section_id:
+                    topic_lines.append(f'   - Quote: "{text}"\n     Section: {section_id}')
+        if not topic_lines:
+            unavailable.append(f"- Paper {paper_id}: {title} (L2 has no readable verified quotes)")
+            continue
+        available.append(
+            "\n".join(
+                [
+                    "Workspace Paper Context",
+                    f"Paper ID: {paper_id}",
+                    f"Title: {title}",
+                    "Header:",
+                    *(header_lines or ["- Not stated"]),
+                    "Topics:",
+                    *topic_lines,
+                ]
+            )
+        )
+    blocks = [
+        "Workspace title: " + str(workspace["title"]),
+        "Verified Workspace L2 indexes:",
+        "\n\n".join(available) if available else "(none)",
+    ]
+    if unavailable:
+        blocks.extend(
+            [
+                "Papers without an available L2 index:",
+                "\n".join(unavailable),
+                "Do not pretend to have read or understood these papers. Suggest building their Workspace indexes when relevant.",
+            ]
+        )
+    return "\n\n".join(blocks)
 
 
 def _build_tiered_model_messages(
@@ -49,7 +133,7 @@ def _build_tiered_model_messages(
     current = lineage[-1]
     agent_mode = str(run.get("agent_mode") or "normal")
 
-    if run["paper_id"] is None:
+    if run.get("workspace_id") or run["paper_id"] is None:
         system_prompt = GENERAL_SYSTEM_PROMPT
         if agent_mode == "deep_research":
             system_prompt += (
@@ -59,7 +143,16 @@ def _build_tiered_model_messages(
                 + json.dumps(skill_catalog(), ensure_ascii=False, separators=(",", ":"))
             )
         if run.get("workspace_id"):
-            system_prompt += "\n\n" + TIERED_WORKSPACE_PROMPT
+            system_prompt += (
+                "\n\n"
+                + TIERED_WORKSPACE_PROMPT
+                + "\n\n"
+                + _workspace_l2_system_context(
+                    conn,
+                    workspace_id=str(run["workspace_id"]),
+                    user_id=int(run["user_id"]),
+                )
+            )
         immutable_tokens = (
             estimate_tokens(system_prompt)
             + estimate_tokens(str(current["content"]))

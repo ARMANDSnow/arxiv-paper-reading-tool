@@ -13,6 +13,8 @@ from .v13 import MIGRATION as V13_MIGRATION
 from .v14 import MIGRATION as V14_MIGRATION
 from .v15 import MIGRATION as V15_MIGRATION
 from .v16 import MIGRATION as V16_MIGRATION
+from .v17 import MIGRATION as V17_MIGRATION
+from .v18 import MIGRATION as V18_MIGRATION
 
 __all__ = [
     "Migration",
@@ -31,5 +33,7 @@ __all__ = [
     "V14_MIGRATION",
     "V15_MIGRATION",
     "V16_MIGRATION",
+    "V17_MIGRATION",
+    "V18_MIGRATION",
     "apply_migrations",
 ]
