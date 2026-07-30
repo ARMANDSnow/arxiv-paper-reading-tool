@@ -1,9 +1,12 @@
 # Agent Handoff
 
-最后更新：2026-07-30，Iter24 研究项目论文选择与批量添加 closeout。
+最后更新：2026-07-30，Iter25 简化单篇论文 Paper Chat closeout。
 
 ## Current Status
 
+- 2026-07-30：`codex/simple-paper-chat` 已合入最新 `origin/main`（`46fa245`）并完成冲突适配。Paper Chat 保持当前论文专用、无 Workspace/L1/L2 依赖；Workspace/Main Chat 保留 main 最新上下文与工具逻辑。Paper Chat 回归 3 passed，Workspace/section 回归 9 passed，Python 编译与前端 build 通过；完整 pytest 仍受既有 `research_tools` 导入问题阻塞。
+
+- 2026-07-30 完成 Iter25：单篇 Paper Chat 改为只围绕 thread 绑定的当前论文回答，不再绑定 Workspace 或经过 L1/L2。服务端向模型注入可信 `paper_ref/title/source/source_id`，并只暴露不接受 `paper_id` 参数的当前论文概况与章节读取工具；未解析、无权限和不存在章节均 fail closed。Main Chat 与 Workspace Chat 分支保持不变。定向回归 6 passed、本轮模块 strict mypy、前端 build 与 `git diff --check` 通过；全量 pytest/mypy 仍分别被仓库既有的已删除 `research_tools` / `research.py` 引用阻断。详见 `docs/iterations/iteration_iter25_simple-paper-chat.md`。
 - 2026-07-30 完成 Iter24：研究项目“添加更多论文”会携带 `project_id` 进入论文库；列表和卡片视图支持单选、多选、全选当前已加载结果与一次批量加入，已加入论文不可重复选择。论文详情页支持选择任一进行中的项目并加入单篇论文，backlinks 会即时刷新所属项目。批量写入使用单事务、一次 revision 更新并拒绝归档项目。专项后端测试 3 passed，前端生产 build、`git diff --check` 与隔离浏览器全链路通过，console error 为 0。全量测试仍被 `test_core.py` 导入已删除 `research_tools` 的仓库既有问题阻断；strict mypy 仅报 `projects.py:26` 的既有返回类型问题。详见 `docs/iterations/iteration_iter24_project-paper-bulk-add.md`。
 - 2026-07-29 完成 Iter23：普通文字型 PDF 先使用 `pypdf` 快速提取，通过文字量、有效页面、字符质量和论文结构门槛后直接落库，质量不合格自动回退关闭 OCR/表格重建的 Docling。固定 5/9/13/25 页的 4 篇本地论文实测均成功：批量总耗时 93.071→4.002 秒（减少 95.7%），中位单篇 21.154→0.827 秒，吞吐量 2.579→59.973 篇/分钟（23.3 倍）。相关回归 17 passed，本次服务 strict mypy、前端 build 与 diff check 通过；全量 pytest/mypy 仍被仓库已有的已删除符号/文件引用阻断。详见 `docs/iterations/iteration_iter23_pdf-fast-parser-benchmark.md` 与 `evaluation/reports/pdf_parsing_comparison.md`。
 - 2026-07-28 完成 Iter22：删除 `test_research_pipeline.py` 的 18 个固定 Topic Pipeline 用例、`test_core.py` 的 8 个 deterministic Harness step/lease/decision/SSE 用例，并清理 `test_project_schema_repository.py` 中已删除 Project Analysis 的 dependency、coverage、七步 Run 与 fencing 断言。保留当前 Agent Runtime、Chat、Project CRUD/schema/ACL、论文加工和质量评估测试。后端现可无错误收集 139 项测试，Project repository 保留用例 4 passed；按用户要求未执行全量测试。`_dependency_status` collection blocker 与固定 17-step 失败不再存在。详见 `docs/iterations/iteration_iter22_remove-legacy-pipeline-tests.md`。
@@ -18,7 +21,7 @@
 - 2026-07-17 完成 Iter16：新增 5 篇公开 RAG 论文/60 adjudicated 案例的 Citation entailment/coverage gold set、strict prediction scorer 与可选单请求 LLM judge、规范化 JSON/Markdown 报告、认证 v9/120 论文/100 并发 smoke、executor 重启恢复和连续三视口答辩路径。另经用户授权完成隔离真实普通 Chat 前端 smoke，并修复空 provider 文本被误记成功及非流式兼容问题；固定 60-case 真实 judge 仍未授权运行，质量报告明确为 `not_evaluated`，不得声明 `>90%` 已达成。详见 `docs/iterations/iteration_iter16_research-quality-evaluation.md` 和 `evaluation/README.md`。
 - 2026-07-17 完成 fresh v9 与 iter15 真实数据副本的三视口网页走查；真实普通 Chat 和 7,406-token 全文 Paper Chat 成功。修复 UTC 时间误显示、全文就绪仍标待处理、Select 32px 触点、时间线乱序/英文类型、论文内部 ID 暴露和 30 篇候选一次铺满，并约束后续 Timeline Agent 使用中文叙述。验证为 122 tests、strict mypy、build、9 Playwright passed / 6 skipped；详见 `docs/iterations/iteration_frontend-audit-2026-07-17.md`。
 
-- 当前分支：`codex/pdf-fast-parser-benchmark`，基于 `origin/main` 的 `402f309`；本轮尚未提交或 push，工作树中的本地诊断文件未被覆盖或纳入。
+- 当前分支：`main`，HEAD 与 `origin/main` 均为 `b7a7931`；Iter25 尚未提交或 push，工作树中的既有依赖锁文件与本地诊断文件未被覆盖或纳入。
 - iter15 已在隔离数据库副本上完成真实 `gpt-5.5-medium` 项目分析：成功 Run 为 7/7 步、3/3 provider 调用，五类项目 Artifact 全部完成；另完成普通 Chat 和约 22k token 全文 Paper Chat。桌面凭据只注入隔离进程，未打印或写入仓库。
 - 真实验证修复了 Run-derived metadata dependency hash 与 manual retry durable identity；修复后同一成功 Run 的 Planner/Cluster/Timeline 各恰好一次调用。严格 Cluster claim/Citation 校验曾拒绝一份不合法模型输出，证明语义关系 fail closed。
 - iter15 将 schema 升至 v9：新增 owner-only 研究项目/项目成员、`mode='project'` 七步 Run、项目级追加版本 Artifact、dependency ledger 和项目 Citation reference。fresh、v8→v9、v2→v9、失败回滚与伪造 v9 fail-closed 已覆盖。

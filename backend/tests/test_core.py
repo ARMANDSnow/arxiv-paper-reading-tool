@@ -1811,7 +1811,10 @@ def test_paper_chat_does_not_inject_full_document():
     assert run["agent_mode"] == "normal"
     messages = build_model_messages(conn, run)
     assert "METHOD_SENTINEL" not in "\n".join(str(message["content"]) for message in messages)
-    assert "read_paper_index" in messages[0]["content"]
+    assert "get_current_paper_overview" in messages[0]["content"]
+    assert "read_current_paper_section" in messages[0]["content"]
+    assert "read_paper_index" not in messages[0]["content"]
+    assert f'"paper_ref":"paper:{paper_id}"' in messages[0]["content"]
     assert messages[-1]["content"] == "Explain the method."
 
 

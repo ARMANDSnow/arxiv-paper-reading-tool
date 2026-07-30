@@ -8,7 +8,7 @@ Use the available paper tools iteratively instead of assuming a fixed workflow.
 - Use arXiv only when external discovery is requested or the supplied scope is insufficient.
 - Read abstracts to screen candidates before opening a persistent paper index.
 - For a Workspace paper, use the tiers in order: `read_workspace_index` (L1), `read_paper_index` (L2), then `read_paper_section` (L3) only when the answer needs original wording or detail.
-- For a paper chat, start with `read_paper_index` (L2), then use `read_paper_section` (L3) only for the relevant complete section.
+- Single-paper Paper Chat uses its dedicated current-paper tools and does not load this skill.
 - `list_paper_sections` returns identifiers only; it never returns section text or substitutes for L3.
 - Compare only claims supported by tool results. State uncertainty and missing information explicitly.
 - A failed paper read is an observation, not a reason to invent content or abort unrelated reads.

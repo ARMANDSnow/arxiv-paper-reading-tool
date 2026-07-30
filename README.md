@@ -61,7 +61,7 @@ API Key 只从 `LLM_API_KEY` 环境变量读取。`CHAT_HISTORY_TOKEN_BUDGET` �
 
 Chat 统一通过应用 SSE 返回消息与工具状态。通用 Agent Runtime 第一版使用非流式 OpenAI-compatible Chat Completions 完成每一轮 action 选择，再把 `tool.started`、`tool.completed` 和最终消息发给前端；它不依赖 provider 的流式 tool-call 支持。
 
-主页 Chat 支持“自动判断 / 普通对话 / 深度研究”三种模式，四类场景——普通 Chat、单篇论文 Chat、Workspace Chat 和 Deep Research——共用同一个 assistant-ui Chatbox 与同一个无业务语义 Agent Loop。差异只来自 system prompt、会话绑定、可用工具和按需加载的 Skill。Deep Research 不再创建新的固定 17 步 `topic` Run，也不展示 7 阶段 Workflow；模型可按需调用 Workspace/arXiv 搜索、摘要/全文读取和 `load_skill`。旧 Research Run、项目 Artifact 和报告路由暂留用于历史数据读取，不进入新 Agent 的执行路径。缺少真实模型配置时会明确失败，不会生成伪调研数据。
+普通 Chat、单篇论文 Chat、Workspace Chat 和 Deep Research 共用同一个 assistant-ui Chatbox 与同一个无业务语义 Agent Loop，差异只来自 system prompt、会话绑定、可用工具和按需加载的 Skill。单篇论文 Paper Chat 由服务端 thread 固定当前 `paper_id`，只开放当前论文概况和章节读取，不绑定 Workspace，也不经过 L1/L2 索引。Workspace Chat 继续使用原有 L1→L2→L3 路径。Deep Research 不再创建新的固定 17 步 `topic` Run，也不展示 7 阶段 Workflow；模型可按需调用 Workspace/arXiv 搜索、摘要/全文读取和 `load_skill`。旧 Research Run、项目 Artifact 和报告路由暂留用于历史数据读取，不进入新 Agent 的执行路径。缺少真实模型配置时会明确失败，不会生成伪调研数据。
 
 ## 数据库 schema
 
@@ -116,10 +116,10 @@ FastAPI 后端按 `api -> services -> repositories -> db` 分层；认证依赖�
 - 论文结构化解析：从已解析正文生成 summary、concepts、methods、experiments Wiki 内容
 - 论文 Wiki 与检索：标题、作者、关键词、类别、概念标签和 Wiki 检索
 - 统一 Agent Chat：普通 Chat、单篇论文 Chat、Workspace Chat 和 Deep Research 共用消息树、SSE 与 assistant-ui Chatbox；`/api/chat/route` 只选择 Agent profile，不创建业务 Run
-- 最小 Agent 工具：只暴露 Workspace/arXiv 论文搜索、摘要/全文读取和 `load_skill`；Workspace ACL 在工具边界强制执行，arXiv 结果不会自动加入 Workspace
+- 最小 Agent 工具：Paper Chat 只暴露当前论文概况与当前论文章节；Workspace/Deep Research 按各自范围暴露 Workspace/arXiv、索引、章节和 `load_skill`；ACL 在工具边界强制执行
 - 上下文与工具记录：assistant tool call、参数、结果、错误和最终回答按真实顺序持久化为原生 `tool-call` content parts，可从历史消息重建下一轮模型输入
 - 研究项目：在“我的资料库”管理 Run/论文/固定报告版本，查看 Coverage、主题簇、时间线、可键盘操作关系图、Artifact 版本和 Citation→Evidence，并支持 stale/inaccessible 投影与重新分析
-- 单篇阅读工作台：PDF/解析文本/概要/笔记与 Chat 并排，支持消息编辑、重新生成、分支和服务端历史
+- 单篇阅读工作台：PDF/解析文本/概要/笔记与 Chat 并排；Chat 自动识别当前论文，无需 Workspace 或用户重复输入论文编号，并支持消息编辑、重新生成、分支和服务端历史
 - 后端跨论文问答：Agent 通过 FTS5 与语义重排搜索当前正文 Chunk，只允许引用已打开证据；当前无独立前端入口
 - 学习管理：收藏、笔记、评论、阅读历史、关注主题和对比阅读
 - 组件边界：Agent Runtime 只负责“模型选择 action → 调用工具 → 追加 observation → 继续/停止”；论文业务语义仅存在于 prompt、Skill 和工具适配器

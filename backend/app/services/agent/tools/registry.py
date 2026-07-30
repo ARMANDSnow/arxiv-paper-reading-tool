@@ -35,6 +35,14 @@ class PaperSectionReadInput(PaperReadInput):
     section_id: str = Field(min_length=1, max_length=160)
 
 
+class CurrentPaperOverviewInput(AgentToolInput):
+    pass
+
+
+class CurrentPaperSectionInput(AgentToolInput):
+    section_id: str = Field(min_length=1, max_length=160)
+
+
 class WorkspacePaperSectionReadInput(AgentToolInput):
     paper_id: int = Field(ge=1)
     section_id: str = Field(min_length=1, max_length=160)

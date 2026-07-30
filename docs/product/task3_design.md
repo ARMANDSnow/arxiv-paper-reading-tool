@@ -6,6 +6,8 @@
 - 实现基线：`3be2944`（`codex/task2-deliverable`）
 - 设计日期：2026-07-28
 - 当前状态：实施中；L3、Workspace Spec、L2 准入、L1 渲染、分层工具和持久化构建任务已有部分实现，但尚未达到可对用户宣称“完成”的状态
+
+> 2026-07-30 更新：本文关于 Workspace L1/L2/L3 的设计仍适用于 Workspace Chat；其中“Paper Chat 必须绑定 Workspace”的旧方案已由 Iter25 取代。现在单篇 Paper Chat 固定 thread 的当前论文，直接按需读取概况和原文章节，不使用 Workspace 或 L1/L2。
 - 设计对象：Workspace 论文索引、按需上下文加载、原文回溯与事实核验
 - 实现交接：[`iteration_iter21_task3-implementation-handoff.md`](../iterations/iteration_iter21_task3-implementation-handoff.md)
 
