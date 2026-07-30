@@ -1,10 +1,58 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any
 
 from ..models import AssetId, PaperCandidate, PaperId, PaperRecord, PaperSource
+
+
+_PAGE_SECTION_ID_RE = re.compile(r"^u\d+$", re.IGNORECASE)
+_PAGE_SECTION_TITLE_RE = re.compile(r"^page\s+\d+$", re.IGNORECASE)
+
+
+def _section_structure_projections(
+    conn: sqlite3.Connection,
+    paper_ids: list[int],
+) -> dict[int, dict[str, int | str]]:
+    if not paper_ids:
+        return {}
+    placeholders = ",".join("?" for _ in paper_ids)
+    rows = conn.execute(
+        f"""
+        SELECT paper_id, section_id, title
+        FROM paper_sections
+        WHERE paper_id IN ({placeholders})
+        """,
+        tuple(paper_ids),
+    ).fetchall()
+    by_paper: dict[int, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_paper.setdefault(int(row["paper_id"]), []).append(row)
+
+    projections: dict[int, dict[str, int | str]] = {}
+    for paper_id in paper_ids:
+        sections = by_paper.get(paper_id, [])
+        section_count = len(sections)
+        page_section_count = sum(
+            1
+            for section in sections
+            if _PAGE_SECTION_ID_RE.fullmatch(str(section["section_id"]).strip())
+            or _PAGE_SECTION_TITLE_RE.fullmatch(str(section["title"]).strip())
+        )
+        if not section_count:
+            structure_status = "not_ready"
+        elif page_section_count * 5 >= section_count * 4:
+            structure_status = "page_fallback"
+        else:
+            structure_status = "structured"
+        projections[paper_id] = {
+            "status": structure_status,
+            "section_count": section_count,
+            "page_section_count": page_section_count,
+        }
+    return projections
 
 
 def row_to_paper_record(row: sqlite3.Row) -> PaperRecord:
@@ -318,6 +366,10 @@ def list_papers(
         f"SELECT p.* FROM papers p WHERE {access_condition} ORDER BY p.published_at DESC",
         access_params,
     ).fetchall()
+    section_structures = _section_structure_projections(
+        conn,
+        [int(row["id"]) for row in rows],
+    )
     query = q.strip().lower()
     author_query = author.strip().lower()
     concept_query = concept.strip().lower()
@@ -330,6 +382,7 @@ def list_papers(
             upload_metadata_for_user(conn, paper_id, user_id),
             processing_projection(conn, paper_id),
         )
+        paper["section_structure"] = section_structures[paper_id]
         haystack = " ".join(
             [paper["title"], paper["abstract"], " ".join(paper["authors"]), " ".join(paper["categories"])]
         ).lower()
@@ -376,6 +429,10 @@ def get_paper_detail(conn: sqlite3.Connection, paper_id: int, user_id: int = 1) 
         upload_metadata_for_user(conn, paper_id, user_id),
         processing_projection(conn, paper_id),
     )
+    paper["section_structure"] = _section_structure_projections(
+        conn,
+        [paper_id],
+    )[paper_id]
     sections = conn.execute(
         "SELECT section, title, content, updated_at FROM wiki_sections WHERE paper_id = ? ORDER BY id",
         (paper_id,),

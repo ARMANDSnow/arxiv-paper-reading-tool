@@ -68,6 +68,12 @@ export type PaperUpload = {
   original_filename?: string | null;
 };
 
+export type PaperSectionStructure = {
+  status: "structured" | "page_fallback" | "not_ready";
+  section_count: number;
+  page_section_count: number;
+};
+
 export type Paper = {
   id: number;
   source?: "arxiv" | "usenix" | "sigops" | "upload" | string;
@@ -84,6 +90,7 @@ export type Paper = {
   published_at: string;
   updated_at?: string;
   processing_status: "pending" | "processed" | "failed";
+  section_structure?: PaperSectionStructure;
   is_favorite: boolean;
   upload?: PaperUpload | null;
   created_at?: string;

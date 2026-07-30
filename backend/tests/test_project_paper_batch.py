@@ -195,3 +195,29 @@ def test_workspace_can_add_a_paper_without_automatically_building(api_client: Te
     )
     assert latest_job.status_code == 200
     assert latest_job.json()["status"] == "not_ready"
+
+
+def test_paper_list_reports_page_fallback_section_structure(api_client: TestClient) -> None:
+    paper_id = int(api_client.get("/api/papers?limit=1").json()["items"][0]["id"])
+    with connect() as conn:
+        conn.execute("DELETE FROM paper_sections WHERE paper_id = ?", (paper_id,))
+        conn.executemany(
+            """
+            INSERT INTO paper_sections(paper_id, section_id, content, title)
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                (paper_id, "u1", "Page one text.", "Page 1"),
+                (paper_id, "u2", "Page two text.", "Page 2"),
+            ],
+        )
+        conn.commit()
+
+    papers = api_client.get("/api/papers?limit=80")
+    assert papers.status_code == 200
+    paper = next(item for item in papers.json()["items"] if item["id"] == paper_id)
+    assert paper["section_structure"] == {
+        "status": "page_fallback",
+        "section_count": 2,
+        "page_section_count": 2,
+    }

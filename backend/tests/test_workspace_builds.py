@@ -66,6 +66,18 @@ def test_workspace_build_module_imports_without_services_repositories() -> None:
     assert module.WorkspaceBuildExecutor.__module__ == module.__name__
 
 
+def test_workspace_build_worker_count_is_configurable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WORKSPACE_BUILD_MAX_WORKERS", "6")
+    get_settings.cache_clear()
+    try:
+        assert WorkspaceBuildExecutor().max_workers == 6
+        assert WorkspaceBuildExecutor(max_workers=20).max_workers == 8
+    finally:
+        get_settings.cache_clear()
+
+
 def test_executor_persists_real_exception_and_traceback(
     workspace_build_database: Path,
     monkeypatch: pytest.MonkeyPatch,

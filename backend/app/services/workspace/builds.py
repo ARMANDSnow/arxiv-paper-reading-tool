@@ -58,14 +58,20 @@ class WorkspaceBuildExecutor:
         lease_seconds: int = 120,
         heartbeat_seconds: int = 15,
         poll_seconds: float = 1.0,
-        max_workers: int = 2,
+        max_workers: int | None = None,
     ) -> None:
-        self.database_path: Path = get_settings().database_path
+        settings = get_settings()
+        self.database_path: Path = settings.database_path
         self.worker_id = f"workspace-build-{uuid.uuid4()}"
         self.lease_seconds = lease_seconds
         self.heartbeat_seconds = heartbeat_seconds
         self.poll_seconds = poll_seconds
-        self.max_workers = max(1, min(max_workers, 4))
+        worker_limit = (
+            settings.workspace_build_max_workers
+            if max_workers is None
+            else max_workers
+        )
+        self.max_workers = max(1, min(worker_limit, 8))
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
