@@ -7,6 +7,7 @@ Agent 续写入口：
 
 | Iteration | Title | Status | Notes |
 | --- | --- | --- | --- |
+| [iter24](iteration_iter24_project-paper-bulk-add.md) | 研究项目论文选择与批量添加 | Complete | 项目入口保留目标项目，论文列表支持勾选/全选/批量添加，详情页支持单篇添加与所属项目状态。 |
 | [iter23](iteration_iter23_pdf-fast-parser-benchmark.md) | PDF 快速解析与可复现测速 | Complete | 同组 4 篇实测总耗时从 93.071 秒降至 4.002 秒，减少 95.7%；质量不合格自动回退 Docling。 |
 | [iter22](iteration_iter22_remove-legacy-pipeline-tests.md) | 删除旧流水线测试 | Complete | 删除固定 Topic Pipeline、Project Analysis 与 deterministic Harness 测试；保留当前功能测试，139 项可正常收集。 |
 | [iter21](iteration_iter21_unified-chat-entry.md) | 统一 Chat 入口 | Complete | 删除前端普通/深入/自动三档选择与自动路由请求；通用 Chat 统一按需使用 Agent 工具，Paper Chat profile 由后端按 thread 类型决定。 |

@@ -1,9 +1,10 @@
 # Agent Handoff
 
-最后更新：2026-07-29，Iter23 PDF 快速解析与可复现测速 closeout。
+最后更新：2026-07-30，Iter24 研究项目论文选择与批量添加 closeout。
 
 ## Current Status
 
+- 2026-07-30 完成 Iter24：研究项目“添加更多论文”会携带 `project_id` 进入论文库；列表和卡片视图支持单选、多选、全选当前已加载结果与一次批量加入，已加入论文不可重复选择。论文详情页支持选择任一进行中的项目并加入单篇论文，backlinks 会即时刷新所属项目。批量写入使用单事务、一次 revision 更新并拒绝归档项目。专项后端测试 3 passed，前端生产 build、`git diff --check` 与隔离浏览器全链路通过，console error 为 0。全量测试仍被 `test_core.py` 导入已删除 `research_tools` 的仓库既有问题阻断；strict mypy 仅报 `projects.py:26` 的既有返回类型问题。详见 `docs/iterations/iteration_iter24_project-paper-bulk-add.md`。
 - 2026-07-29 完成 Iter23：普通文字型 PDF 先使用 `pypdf` 快速提取，通过文字量、有效页面、字符质量和论文结构门槛后直接落库，质量不合格自动回退关闭 OCR/表格重建的 Docling。固定 5/9/13/25 页的 4 篇本地论文实测均成功：批量总耗时 93.071→4.002 秒（减少 95.7%），中位单篇 21.154→0.827 秒，吞吐量 2.579→59.973 篇/分钟（23.3 倍）。相关回归 17 passed，本次服务 strict mypy、前端 build 与 diff check 通过；全量 pytest/mypy 仍被仓库已有的已删除符号/文件引用阻断。详见 `docs/iterations/iteration_iter23_pdf-fast-parser-benchmark.md` 与 `evaluation/reports/pdf_parsing_comparison.md`。
 - 2026-07-28 完成 Iter22：删除 `test_research_pipeline.py` 的 18 个固定 Topic Pipeline 用例、`test_core.py` 的 8 个 deterministic Harness step/lease/decision/SSE 用例，并清理 `test_project_schema_repository.py` 中已删除 Project Analysis 的 dependency、coverage、七步 Run 与 fencing 断言。保留当前 Agent Runtime、Chat、Project CRUD/schema/ACL、论文加工和质量评估测试。后端现可无错误收集 139 项测试，Project repository 保留用例 4 passed；按用户要求未执行全量测试。`_dependency_status` collection blocker 与固定 17-step 失败不再存在。详见 `docs/iterations/iteration_iter22_remove-legacy-pipeline-tests.md`。
 - 2026-07-28 完成 Iter21：前端删除“自动判断 / 普通对话 / 深度研究”三档选择、URL mode 参数和 `/api/chat/route` 调用，消息直接进入统一 `/api/chat/runs`。`ChatRunRequest` 不再接受 `agent_mode`，后端按 thread 类型决定 profile：通用 Chat 使用按需研究工具的统一 Agent，Paper Chat 使用论文 profile。旧 route endpoint 暂留兼容。按用户要求只运行定向回归（4 passed），strict mypy、前端 build 和 `git diff --check` 通过，未跑全量测试。详见 `docs/iterations/iteration_iter21_unified-chat-entry.md`。

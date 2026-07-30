@@ -5,7 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 from .context_indexes import mark_workspace_indexes_for_project_stale
-from .uploads import paper_is_accessible
+from .uploads import existing_accessible_paper_ids, paper_is_accessible
 
 
 class ProjectNotFoundError(ValueError):
@@ -177,6 +177,27 @@ def list_project_items(conn: sqlite3.Connection, project_id: str, user_id: int) 
     return result
 
 
+def list_paper_project_backlinks(
+    conn: sqlite3.Connection,
+    paper_id: int,
+    user_id: int,
+) -> list[dict[str, Any]]:
+    if not paper_is_accessible(conn, paper_id, user_id):
+        raise ProjectNotFoundError("paper not found")
+    rows = conn.execute(
+        """
+        SELECT p.id AS project_id, p.title AS project_title,
+               p.status AS project_status, i.id AS item_id
+        FROM research_project_items i
+        JOIN research_projects p ON p.id = i.project_id
+        WHERE i.paper_id = ? AND p.owner_user_id = ?
+        ORDER BY p.updated_at DESC, p.created_at DESC
+        """,
+        (paper_id, user_id),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def add_project_item(
     conn: sqlite3.Connection,
     project_id: str,
@@ -222,6 +243,81 @@ def add_project_item(
     mark_workspace_indexes_for_project_stale(conn, project_id)
     conn.commit()
     return next(item for item in list_project_items(conn, project_id, user_id) if item["id"] == item_id)
+
+
+def add_project_items(
+    conn: sqlite3.Connection,
+    project_id: str,
+    user_id: int,
+    paper_ids: list[int],
+) -> dict[str, Any]:
+    unique_paper_ids = list(dict.fromkeys(paper_ids))
+    if not unique_paper_ids or any(paper_id < 1 for paper_id in unique_paper_ids):
+        raise ValueError("paper_ids must contain positive integers")
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        project = _owned_project(conn, project_id, user_id)
+        if str(project["status"]) != "active":
+            raise ProjectConflictError("archived project is read-only")
+
+        accessible_ids = existing_accessible_paper_ids(conn, unique_paper_ids, user_id)
+        placeholders = ",".join("?" for _ in unique_paper_ids)
+        existing_rows = conn.execute(
+            f"""
+            SELECT paper_id FROM research_project_items
+            WHERE project_id = ? AND paper_id IN ({placeholders})
+            """,
+            (project_id, *unique_paper_ids),
+        ).fetchall()
+        existing_ids = {int(row["paper_id"]) for row in existing_rows} & accessible_ids
+        added_ids = [
+            paper_id
+            for paper_id in unique_paper_ids
+            if paper_id in accessible_ids and paper_id not in existing_ids
+        ]
+        failed_ids = [paper_id for paper_id in unique_paper_ids if paper_id not in accessible_ids]
+
+        if added_ids:
+            position_row = conn.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM research_project_items WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            first_position = int(position_row[0])
+            conn.executemany(
+                """
+                INSERT INTO research_project_items(id, project_id, paper_id, position)
+                VALUES (?, ?, ?, ?)
+                """,
+                [
+                    (f"project_item_{uuid4().hex}", project_id, paper_id, first_position + offset)
+                    for offset, paper_id in enumerate(added_ids)
+                ],
+            )
+            conn.execute(
+                """
+                UPDATE research_projects
+                SET items_revision = items_revision + 1, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (project_id,),
+            )
+            mark_workspace_indexes_for_project_stale(conn, project_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+    return {
+        "added_paper_ids": added_ids,
+        "existing_paper_ids": [
+            paper_id for paper_id in unique_paper_ids if paper_id in existing_ids
+        ],
+        "failed": [
+            {"paper_id": paper_id, "reason": "paper_not_found"}
+            for paper_id in failed_ids
+        ],
+    }
 
 
 def remove_project_item(conn: sqlite3.Connection, project_id: str, item_id: str, user_id: int) -> None:

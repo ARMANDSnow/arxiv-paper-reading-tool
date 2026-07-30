@@ -2,7 +2,7 @@ import type {
   ChatMessageRepository, ChatThread, FolderRecommendation,
   GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperContextIndex, PaperProcessingEnqueueResult, PaperSection,
   PaperDocument, PaperSummary, QaResponse,
-  ResearchProject, ResearchProjectBacklink,
+  ResearchProject, ResearchProjectBacklink, ResearchProjectBatchAddResult,
   ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem,
   Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceBuildJob, WorkspaceContextIndex,
   WorkspaceHeaderField, WorkspaceHeaderMode,
@@ -101,6 +101,13 @@ export async function fetchResearchProjectItems(projectId: string): Promise<Rese
 
 export async function addResearchProjectItem(projectId: string, payload: ResearchProjectItemInput): Promise<ResearchProjectItem> {
   return request<ResearchProjectItem>(`/api/research/projects/${projectId}/items`, { method: "POST", body: JSON.stringify(payload) })
+}
+
+export async function addResearchProjectItems(projectId: string, paperIds: number[]): Promise<ResearchProjectBatchAddResult> {
+  return request<ResearchProjectBatchAddResult>(`/api/research/projects/${projectId}/items/batch`, {
+    method: "POST",
+    body: JSON.stringify({ paper_ids: paperIds }),
+  })
 }
 
 export async function removeResearchProjectItem(projectId: string, itemId: string): Promise<{ deleted: boolean }> {

@@ -317,6 +317,12 @@ export type ResearchProjectItemInput =
   | { item_type: "paper"; paper_id: number }
   | { item_type: "research_report"; artifact_id: string; artifact_version: number };
 
+export type ResearchProjectBatchAddResult = {
+  added_paper_ids: number[];
+  existing_paper_ids: number[];
+  failed: Array<{ paper_id: number; reason: "paper_not_found" | string }>;
+};
+
 export type ResearchProjectBacklink = {
   project_id: string;
   project_title: string;

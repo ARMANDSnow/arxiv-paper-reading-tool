@@ -1,6 +1,6 @@
-﻿import { Filter, Loader2, RefreshCw, Search, Upload } from "lucide-react"
+﻿import { ArrowLeft, CheckSquare2, Filter, Loader2, RefreshCw, Search, Upload } from "lucide-react"
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react"
-import { useSearchParams } from "react-router"
+import { Link, useSearchParams } from "react-router"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/common/page-header"
 import { LoadingState } from "@/components/common/loading-state"
@@ -22,7 +22,17 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { defaultCategories, uniqueValues } from "@/lib/format"
-import { PaperFilters, useFavoriteMutation, useIngestArxivMutation, useIngestSourceMutation, usePapersQuery, useUploadPaperMutation } from "@/lib/query-hooks"
+import {
+  PaperFilters,
+  useAddResearchProjectItemsMutation,
+  useFavoriteMutation,
+  useIngestArxivMutation,
+  useIngestSourceMutation,
+  usePapersQuery,
+  useResearchProjectItemsQuery,
+  useResearchProjectQuery,
+  useUploadPaperMutation,
+} from "@/lib/query-hooks"
 import type { Paper } from "@/types"
 
 function filtersFromParams(searchParams: URLSearchParams): PaperFilters {
@@ -39,6 +49,7 @@ const SOURCE_INGEST_MAX_RESULTS = 50
 
 export function PapersPage() {
   const [searchParams, setSearchParams] = useSearchParams()
+  const targetProjectId = searchParams.get("project_id") ?? ""
   const filters = filtersFromParams(searchParams)
   const [q, setQ] = useState(filters.q ?? "")
   const [category, setCategory] = useState(filters.category ?? "")
@@ -48,14 +59,30 @@ export function PapersPage() {
   const [venue, setVenue] = useState("osdi")
   const [year, setYear] = useState(String(new Date().getFullYear()))
   const [uploadVisibility, setUploadVisibility] = useState<"private" | "public">("private")
+  const [selectedPaperIds, setSelectedPaperIds] = useState<Set<number>>(() => new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const selectAllRef = useRef<HTMLInputElement>(null)
 
   const papersQuery = usePapersQuery(filters)
+  const targetProjectQuery = useResearchProjectQuery(targetProjectId)
+  const targetProjectItemsQuery = useResearchProjectItemsQuery(targetProjectId)
+  const batchAddMutation = useAddResearchProjectItemsMutation(targetProjectId)
   const ingestMutation = useIngestArxivMutation()
   const sourceIngestMutation = useIngestSourceMutation()
   const uploadMutation = useUploadPaperMutation()
   const favoriteMutation = useFavoriteMutation()
-  const papers = papersQuery.data ?? []
+  const papers = useMemo(() => papersQuery.data ?? [], [papersQuery.data])
+  const existingPaperIds = useMemo(
+    () => new Set((targetProjectItemsQuery.data ?? []).flatMap((item) => item.paper_id ? [item.paper_id] : [])),
+    [targetProjectItemsQuery.data],
+  )
+  const selectablePaperIds = useMemo(
+    () => papers.map((paper) => paper.id).filter((paperId) => !existingPaperIds.has(paperId)),
+    [existingPaperIds, papers],
+  )
+  const allCurrentSelected = selectablePaperIds.length > 0 && selectablePaperIds.every((paperId) => selectedPaperIds.has(paperId))
+  const someCurrentSelected = selectablePaperIds.some((paperId) => selectedPaperIds.has(paperId))
+  const projectSelectionDisabled = targetProjectQuery.isLoading || targetProjectItemsQuery.isLoading || targetProjectQuery.data?.status !== "active"
 
   useEffect(() => {
     setQ(filters.q ?? "")
@@ -63,6 +90,23 @@ export function PapersPage() {
     setConcept(filters.concept ?? "")
     setFavoriteOnly(Boolean(filters.favorite))
   }, [filters.q, filters.category, filters.concept, filters.favorite])
+
+  useEffect(() => {
+    const selectable = new Set(selectablePaperIds)
+    setSelectedPaperIds((current) => {
+      const next = new Set([...current].filter((paperId) => selectable.has(paperId)))
+      if (next.size === current.size && [...next].every((paperId) => current.has(paperId))) return current
+      return next
+    })
+  }, [selectablePaperIds])
+
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = someCurrentSelected && !allCurrentSelected
+  }, [allCurrentSelected, someCurrentSelected])
+
+  useEffect(() => {
+    setSelectedPaperIds(new Set())
+  }, [targetProjectId])
 
   const categories = useMemo(
     () => uniqueValues([...papers.flatMap((paper) => paper.categories), ...defaultCategories]).slice(0, 12),
@@ -83,6 +127,7 @@ export function PapersPage() {
     if (category) next.set("category", category)
     if (concept.trim()) next.set("concept", concept.trim())
     if (favoriteOnly) next.set("favorite", "true")
+    if (targetProjectId) next.set("project_id", targetProjectId)
     setSearchParams(next)
   }
 
@@ -91,7 +136,9 @@ export function PapersPage() {
     setCategory("")
     setConcept("")
     setFavoriteOnly(false)
-    setSearchParams(new URLSearchParams())
+    const next = new URLSearchParams()
+    if (targetProjectId) next.set("project_id", targetProjectId)
+    setSearchParams(next)
   }
 
   const onIngest = async () => {
@@ -144,6 +191,39 @@ export function PapersPage() {
     }
   }
 
+  const toggleProjectSelection = (paperId: number) => {
+    if (projectSelectionDisabled || existingPaperIds.has(paperId)) return
+    setSelectedPaperIds((current) => {
+      const next = new Set(current)
+      if (next.has(paperId)) next.delete(paperId)
+      else next.add(paperId)
+      return next
+    })
+  }
+
+  const toggleSelectAll = () => {
+    if (projectSelectionDisabled) return
+    setSelectedPaperIds(allCurrentSelected ? new Set() : new Set(selectablePaperIds))
+  }
+
+  const addSelectedToProject = async () => {
+    const paperIds = [...selectedPaperIds]
+    if (!paperIds.length) return
+    try {
+      const result = await batchAddMutation.mutateAsync(paperIds)
+      setSelectedPaperIds(new Set())
+      const summary = `新增 ${result.added_paper_ids.length} 篇，已存在 ${result.existing_paper_ids.length} 篇`
+      if (result.failed.length) toast.warning(`${summary}，失败 ${result.failed.length} 篇。`)
+      else toast.success(`${summary}。`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "批量添加论文失败。")
+    }
+  }
+
+  const detailHref = (paper: Paper) => targetProjectId
+    ? `/papers/${paper.id}?project_id=${encodeURIComponent(targetProjectId)}`
+    : `/papers/${paper.id}`
+
   return (
     <section className="grid gap-5">
       <PageHeader
@@ -173,6 +253,24 @@ export function PapersPage() {
           </div>
         }
       />
+
+      {targetProjectId ? targetProjectQuery.isLoading ? (
+        <LoadingState label="正在读取目标研究项目" />
+      ) : targetProjectQuery.isError || !targetProjectQuery.data ? (
+        <Alert variant="destructive"><AlertTitle>无法打开目标研究项目</AlertTitle><AlertDescription>项目可能不存在或已无权访问，请返回研究项目重新进入。</AlertDescription></Alert>
+      ) : targetProjectQuery.data.status !== "active" ? (
+        <Alert variant="destructive"><AlertTitle>研究项目已归档</AlertTitle><AlertDescription>归档项目为只读状态，恢复项目后才能继续添加论文。</AlertDescription></Alert>
+      ) : (
+        <Card className="border-primary/40 bg-primary/5">
+          <CardContent className="flex flex-wrap items-center gap-3 p-4">
+            <div className="min-w-0 flex-1"><p className="text-sm text-muted-foreground">正在添加论文到</p><p className="break-words font-semibold">{targetProjectQuery.data.title}</p></div>
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border bg-background px-3 text-sm"><input ref={selectAllRef} type="checkbox" className="size-4 accent-primary" checked={allCurrentSelected} disabled={projectSelectionDisabled || selectablePaperIds.length === 0} onChange={toggleSelectAll} /><span>全选当前结果</span></label>
+            <span className="text-sm text-muted-foreground" aria-live="polite">已选择 {selectedPaperIds.size} 篇</span>
+            <Button className="min-h-11" disabled={projectSelectionDisabled || selectedPaperIds.size === 0 || batchAddMutation.isPending} onClick={addSelectedToProject}>{batchAddMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <CheckSquare2 className="size-4" />}加入项目</Button>
+            <Button asChild variant="outline" className="min-h-11"><Link to={`/library/projects/${encodeURIComponent(targetProjectId)}`}><ArrowLeft className="size-4" />返回项目</Link></Button>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card>
         <CardContent className="p-4">
@@ -293,7 +391,16 @@ export function PapersPage() {
       ) : papers.length ? (
         <>
           <div className="hidden lg:block" aria-busy={papersQuery.isFetching}>
-            <PaperTable papers={papers} onFavorite={onFavorite} favoriteBusy={favoriteMutation.isPending} />
+            <PaperTable
+              papers={papers}
+              onFavorite={onFavorite}
+              favoriteBusy={favoriteMutation.isPending}
+              detailHref={detailHref}
+              selectedPaperIds={targetProjectId ? selectedPaperIds : undefined}
+              existingPaperIds={targetProjectId ? existingPaperIds : undefined}
+              onToggleProjectSelection={targetProjectId ? toggleProjectSelection : undefined}
+              projectSelectionDisabled={projectSelectionDisabled}
+            />
           </div>
           <div className="grid gap-3 lg:hidden" aria-busy={papersQuery.isFetching}>
             {papers.map((paper) => (
@@ -302,6 +409,13 @@ export function PapersPage() {
                 paper={paper}
                 onFavorite={onFavorite}
                 favoriteBusy={favoriteMutation.isPending}
+                detailHref={detailHref(paper)}
+                projectSelection={targetProjectId ? {
+                  selected: selectedPaperIds.has(paper.id),
+                  alreadyAdded: existingPaperIds.has(paper.id),
+                  disabled: projectSelectionDisabled,
+                  onToggle: () => toggleProjectSelection(paper.id),
+                } : undefined}
               />
             ))}
           </div>

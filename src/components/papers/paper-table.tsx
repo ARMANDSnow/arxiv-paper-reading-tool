@@ -18,14 +18,21 @@ type PaperTableProps = {
   papers: Paper[]
   onFavorite: (paper: Paper) => void
   favoriteBusy?: boolean
+  detailHref?: (paper: Paper) => string
+  selectedPaperIds?: ReadonlySet<number>
+  existingPaperIds?: ReadonlySet<number>
+  onToggleProjectSelection?: (paperId: number) => void
+  projectSelectionDisabled?: boolean
 }
 
-export function PaperTable({ papers, onFavorite, favoriteBusy = false }: PaperTableProps) {
+export function PaperTable({ papers, onFavorite, favoriteBusy = false, detailHref, selectedPaperIds, existingPaperIds, onToggleProjectSelection, projectSelectionDisabled = false }: PaperTableProps) {
+  const projectSelectionEnabled = Boolean(onToggleProjectSelection)
   return (
     <div className="min-w-0 overflow-hidden rounded-lg border bg-card">
       <Table className="table-fixed">
         <TableHeader>
           <TableRow>
+            {projectSelectionEnabled ? <TableHead className="w-16">选择</TableHead> : null}
             <TableHead className="w-[46%]">论文</TableHead>
             <TableHead>分类</TableHead>
             <TableHead>状态</TableHead>
@@ -36,10 +43,11 @@ export function PaperTable({ papers, onFavorite, favoriteBusy = false }: PaperTa
         <TableBody>
           {papers.map((paper) => (
             <TableRow key={paper.id} className="min-h-12">
+              {projectSelectionEnabled ? <TableCell><input type="checkbox" className="size-4 accent-primary" checked={selectedPaperIds?.has(paper.id) ?? false} disabled={projectSelectionDisabled || (existingPaperIds?.has(paper.id) ?? false)} onChange={() => onToggleProjectSelection?.(paper.id)} aria-label={existingPaperIds?.has(paper.id) ? `${paper.title} 已加入项目` : `选择 ${paper.title}`} /></TableCell> : null}
               <TableCell className="min-w-0 whitespace-normal">
                 <div className="min-w-0 space-y-1">
                   <Link
-                    to={`/papers/${paper.id}`}
+                    to={detailHref?.(paper) ?? `/papers/${paper.id}`}
                     className="line-clamp-2 rounded-sm font-medium text-foreground [overflow-wrap:anywhere] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {paper.title}
@@ -57,6 +65,7 @@ export function PaperTable({ papers, onFavorite, favoriteBusy = false }: PaperTa
               <TableCell>
                 <div className="flex flex-wrap gap-1">
                   <PreparationBadge status={paper.preparation.status} />
+                  {existingPaperIds?.has(paper.id) ? <Badge variant="outline">已加入项目</Badge> : null}
                 </div>
               </TableCell>
               <TableCell className="text-muted-foreground">{paper.published_at}</TableCell>
@@ -74,7 +83,7 @@ export function PaperTable({ papers, onFavorite, favoriteBusy = false }: PaperTa
                     <Star className={cn("size-4", paper.is_favorite && "fill-[var(--chart-2)] text-[var(--chart-2)]")} />
                   </Button>
                   <Button asChild variant="outline" className="h-11">
-                    <Link to={`/papers/${paper.id}`}>打开</Link>
+                    <Link to={detailHref?.(paper) ?? `/papers/${paper.id}`}>打开</Link>
                   </Button>
                 </div>
               </TableCell>

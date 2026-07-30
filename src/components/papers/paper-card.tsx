@@ -12,10 +12,18 @@ type PaperCardProps = {
   compact?: boolean
   onFavorite?: (paper: Paper) => void
   favoriteBusy?: boolean
+  detailHref?: string
+  projectSelection?: {
+    selected: boolean
+    alreadyAdded: boolean
+    disabled?: boolean
+    onToggle: () => void
+  }
 }
 
-export function PaperCard({ paper, compact = false, onFavorite, favoriteBusy = false }: PaperCardProps) {
+export function PaperCard({ paper, compact = false, onFavorite, favoriteBusy = false, detailHref, projectSelection }: PaperCardProps) {
   const categories = uniqueValues(paper.categories).slice(0, compact ? 3 : 5)
+  const paperHref = detailHref ?? `/papers/${paper.id}`
 
   return (
     <article
@@ -26,6 +34,7 @@ export function PaperCard({ paper, compact = false, onFavorite, favoriteBusy = f
     >
       <div className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
+          {projectSelection ? <label className={cn("inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm", projectSelection.alreadyAdded || projectSelection.disabled ? "cursor-not-allowed text-muted-foreground" : "cursor-pointer hover:bg-accent")}><input type="checkbox" className="size-4 accent-primary" checked={projectSelection.selected} disabled={projectSelection.alreadyAdded || projectSelection.disabled} onChange={projectSelection.onToggle} aria-label={projectSelection.alreadyAdded ? `${paper.title} 已加入项目` : `选择 ${paper.title}`} /><span>{projectSelection.alreadyAdded ? "已加入项目" : "选择"}</span></label> : null}
           <Badge className="h-6 rounded-full bg-primary/10 px-2 text-xs font-semibold text-primary hover:bg-primary/10">
             {paper.primary_category}
           </Badge>
@@ -34,7 +43,7 @@ export function PaperCard({ paper, compact = false, onFavorite, favoriteBusy = f
 
         <div className="space-y-2">
           <h2 className="text-base font-semibold leading-6 text-foreground">
-            <Link className="rounded-sm hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" to={`/papers/${paper.id}`}>
+            <Link className="rounded-sm hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" to={paperHref}>
               {paper.title}
             </Link>
           </h2>
@@ -82,7 +91,7 @@ export function PaperCard({ paper, compact = false, onFavorite, favoriteBusy = f
           </Button>
         ) : null}
         <Button asChild variant="outline" className="h-11">
-          <Link to={`/papers/${paper.id}`}>阅读</Link>
+          <Link to={paperHref}>阅读</Link>
         </Button>
       </div>
     </article>

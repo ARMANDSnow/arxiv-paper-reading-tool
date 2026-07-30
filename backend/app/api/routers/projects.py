@@ -11,9 +11,11 @@ from ...repositories.projects import (
     ProjectConflictError,
     ProjectNotFoundError,
     add_project_item,
+    add_project_items,
     create_project,
     delete_project,
     get_project,
+    list_paper_project_backlinks,
     list_project_items,
     list_projects,
     remove_project_item,
@@ -50,6 +52,10 @@ class ProjectPaperRequest(StrictApiModel):
     paper_id: int = Field(ge=1)
 
 
+class ProjectPapersBatchRequest(StrictApiModel):
+    paper_ids: list[int] = Field(min_length=1, max_length=500)
+
+
 class ProjectItemReorderRequest(StrictApiModel):
     item_ids: list[str] = Field(min_length=1, max_length=500)
 
@@ -78,6 +84,20 @@ def project_create(payload: ProjectCreateRequest, user: CurrentUser) -> dict[str
     with connect() as conn:
         try:
             return create_project(conn, user.id, payload.title, payload.description)
+        except Exception as exc:
+            raise _error(exc) from exc
+
+
+@router.get("/backlinks")
+def project_backlinks(
+    user: CurrentUser,
+    item_type: Literal["paper"] = Query(),
+    paper_id: int = Query(ge=1),
+) -> dict[str, Any]:
+    del item_type
+    with connect() as conn:
+        try:
+            return {"items": list_paper_project_backlinks(conn, paper_id, user.id)}
         except Exception as exc:
             raise _error(exc) from exc
 
@@ -149,6 +169,19 @@ def project_add_item(project_id: str, payload: ProjectPaperRequest, user: Curren
     with connect() as conn:
         try:
             return add_project_item(conn, project_id, user.id, paper_id=payload.paper_id)
+        except Exception as exc:
+            raise _error(exc) from exc
+
+
+@router.post("/{project_id}/items/batch")
+def project_add_items(
+    project_id: str,
+    payload: ProjectPapersBatchRequest,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    with connect() as conn:
+        try:
+            return add_project_items(conn, project_id, user.id, payload.paper_ids)
         except Exception as exc:
             raise _error(exc) from exc
 
