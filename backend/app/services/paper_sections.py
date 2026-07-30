@@ -8,7 +8,7 @@ _HEADING_RE = re.compile(r"(?m)^(#{1,6})[ \t]+(.+?)\s*$")
 _NUMBERED_HEADING_RE = re.compile(
     r"^(?:section|sec\.?)?\s*[\u00a7$]?\s*"
     r"(?P<label>(?:\d+|[ivxlcdm]+|[a-z])(?:[.\-](?:\d+|[ivxlcdm]+|[a-z]))*)"
-    r"(?:[.)])?(?:\s+|$)",
+    r"(?P<terminator>[.)])?(?:\s+|$)",
     re.IGNORECASE,
 )
 _WRAPPER_RE = re.compile(r"^(?:section|sec\.?)\s+", re.IGNORECASE)
@@ -64,7 +64,7 @@ def extract_paper_sections(markdown: str) -> list[PaperSection]:
                 unnumbered += 1
                 section_id = f"u{unnumbered}"
         if section_id in used_ids:
-            raise ValueError(f"duplicate section_id: {section_id}")
+            section_id = _unique_section_id(section_id, used_ids)
         end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
         content = text[heading.start() : end].strip()
         if content:
@@ -97,7 +97,17 @@ def _section_id_from_title(title: str) -> str | None:
     match = _NUMBERED_HEADING_RE.match(title)
     if match is None:
         return None
-    return normalize_section_id(match.group("label"))
+    label = match.group("label")
+    if len(label) == 1 and label.isalpha() and match.group("terminator") is None:
+        return None
+    return normalize_section_id(label)
+
+
+def _unique_section_id(section_id: str, used_ids: set[str]) -> str:
+    occurrence = 2
+    while f"{section_id}~{occurrence}" in used_ids:
+        occurrence += 1
+    return f"{section_id}~{occurrence}"
 
 
 def _plain_title(title: str) -> str:

@@ -27,6 +27,7 @@ from ..repositories.paper_processing import (
 from ..repositories.uploads import paper_is_accessible
 from .asset_store import LocalAssetStore
 from .documents import (
+    DocumentStructureError,
     ParsedPaperDocument,
     commit_parsed_document,
     extract_pdf_document,
@@ -65,7 +66,7 @@ def _parse_process_entry(pdf_path: str, result_path: str) -> None:
             raise RuntimeError("paper parse result exceeded the size limit")
         Path(result_path).write_bytes(encoded)
     except Exception as exc:
-        message = str(exc).strip() or "Docling 解析子进程失败。"
+        message = str(exc).strip() or "论文解析子进程失败。"
         retryable = "未安装" not in message and "requirements.txt" not in message
         _write_parse_result(
             result_path,
@@ -79,7 +80,7 @@ def _parse_process_entry(pdf_path: str, result_path: str) -> None:
 
 
 class PaperProcessingExecutor:
-    """Durable single-slot supervisor; Docling itself runs in a killable process."""
+    """Durable single-slot supervisor; PDF extraction runs in a killable process."""
 
     def __init__(
         self,
@@ -329,18 +330,25 @@ class PaperProcessingExecutor:
                     lease_generation=generation,
                     phase="index",
                 )
-                commit_parsed_document(
-                    conn,
-                    paper_id,
-                    source_hash,
-                    parsed,
-                    fence=fence,
-                    before_write=lambda: self._refresh_lease_for_final_write(
-                        job,
-                        worker_id,
-                        generation,
-                    ),
-                )
+                try:
+                    commit_parsed_document(
+                        conn,
+                        paper_id,
+                        source_hash,
+                        parsed,
+                        fence=fence,
+                        before_write=lambda: self._refresh_lease_for_final_write(
+                            job,
+                            worker_id,
+                            generation,
+                        ),
+                    )
+                except DocumentStructureError as exc:
+                    raise PaperProcessingError(
+                        "paper_section_extraction_failed",
+                        "论文正文结构整理失败。",
+                        retryable=False,
+                    ) from exc
         except PaperProcessingError:
             raise
         except PaperProcessingConflict:
@@ -462,6 +470,7 @@ class PaperProcessingExecutor:
                 )
             payload = json.loads(result_path.read_text(encoding="utf-8"))
             return ParsedPaperDocument(
+                parser_name=str(payload["parser_name"]),
                 parser_version=str(payload["parser_version"]),
                 content_markdown=str(payload["content_markdown"]),
                 structure_json=str(payload["structure_json"]),

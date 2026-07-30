@@ -1,0 +1,73 @@
+{
+  "scenario": "current_docling",
+  "recorded_at": "2026-07-29T11:26:43.962644+00:00",
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "logical_cpu_count": 18,
+    "python_version": "3.13.3",
+    "docling_version": "2.115.0",
+    "pypdf_version": "6.14.2"
+  },
+  "summary": {
+    "paper_count": 4,
+    "successful_papers": 4,
+    "single_paper_median_seconds": 21.154,
+    "batch_total_seconds": 93.071,
+    "throughput_papers_per_minute": 2.579,
+    "success_rate_percent": 100.0
+  },
+  "results": [
+    {
+      "name": "short_5p",
+      "file_name": "ecada7a05c8704b9635c0fa3440ddf1bdfbbe9d3b9548f96c18379c31e5a092b.pdf",
+      "file_size_bytes": 214193,
+      "page_count": 5,
+      "wall_seconds": 15.970459600008326,
+      "parser_seconds": 14.367641999997431,
+      "parser_name": "docling",
+      "parser_version": "2.115.0",
+      "content_characters": 23532,
+      "success": true,
+      "error": null
+    },
+    {
+      "name": "medium_9p",
+      "file_name": "cc3bcd250c047712449c15790ec258acaa07b3873fc8e9e07821975bd0c628d3.pdf",
+      "file_size_bytes": 573983,
+      "page_count": 9,
+      "wall_seconds": 18.69760360001237,
+      "parser_seconds": 17.068802399997367,
+      "parser_name": "docling",
+      "parser_version": "2.115.0",
+      "content_characters": 44318,
+      "success": true,
+      "error": null
+    },
+    {
+      "name": "medium_13p",
+      "file_name": "3e4d863de0de048a939c332bef57c693cb62f512e24b07bd79c98d18ed84b8ac.pdf",
+      "file_size_bytes": 352601,
+      "page_count": 13,
+      "wall_seconds": 23.610664200008614,
+      "parser_seconds": 21.8926960999961,
+      "parser_name": "docling",
+      "parser_version": "2.115.0",
+      "content_characters": 68375,
+      "success": true,
+      "error": null
+    },
+    {
+      "name": "long_25p",
+      "file_name": "c54aacc614a4730791d4736015e7975295d74b54698015973a822498a807b3eb.pdf",
+      "file_size_bytes": 821349,
+      "page_count": 25,
+      "wall_seconds": 34.58609309999156,
+      "parser_seconds": 32.91971130002639,
+      "parser_name": "docling",
+      "parser_version": "2.115.0",
+      "content_characters": 114600,
+      "success": true,
+      "error": null
+    }
+  ]
+}
