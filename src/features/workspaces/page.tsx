@@ -32,6 +32,7 @@ import {
   useCreateWorkspaceMutation,
   useLatestWorkspaceBuildJobQuery,
   useLibraryFoldersQuery,
+  usePaperL1OverviewQuery,
   usePaperSectionQuery,
   useResearchProjectsQuery,
   useWorkspaceContextIndexQuery,
@@ -60,7 +61,6 @@ type ResolvedTopic = {
 }
 
 type ResolvedPaperDraft = {
-  overview?: string
   content: ResolvedTopic[]
 }
 
@@ -102,27 +102,11 @@ function parseResolvedDraft(rawMarkdown?: string): ResolvedPaperDraft | null {
         })
       : []
     return {
-      overview: typeof record.overview === "string" ? record.overview.trim() : undefined,
       content,
     }
   } catch {
     return null
   }
-}
-
-function overviewFor(index?: PaperContextIndex, draft?: ResolvedPaperDraft | null) {
-  if (draft?.overview) return shortenText(draft.overview)
-  const header = index?.header ?? {}
-  const problem = String(header.Problem ?? "").trim()
-  const method = String(header.Method ?? "").trim()
-  return shortenText(
-    [problem, method].filter((value) => value && value !== "Not stated").join(" "),
-  ) || "暂无概述"
-}
-
-function shortenText(value: string, limit = 360) {
-  const compact = value.replace(/\s+/g, " ").trim()
-  return compact.length <= limit ? compact : `${compact.slice(0, limit - 1).trimEnd()}…`
 }
 
 function countDraftEntries(draft?: ResolvedPaperDraft | null) {
@@ -240,7 +224,10 @@ function BuildProgress({
       : "已确定 Workspace Header"
 
   return (
-    <details className="rounded-lg border bg-muted/30 p-3" open={active}>
+    <details
+      className="rounded-lg border bg-muted/30 p-3"
+      open={active || job.status === "completed"}
+    >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
         <span>最近一次索引构建</span>
         <span>{completedCount}/{tasks.length} 篇论文已完成</span>
@@ -291,11 +278,14 @@ function PaperIndexCard({
 }) {
   const [expanded, setExpanded] = useState(false)
   const l2Query = useWorkspacePaperContextIndexQuery(workspaceId, paper.paper_id)
+  const l1Query = usePaperL1OverviewQuery(paper.paper_id)
   const index = l2Query.data
   const draft = parseResolvedDraft(index?.raw_markdown)
   const { topicCount, quoteCount } = countDraftEntries(draft)
   const title = index?.header?.Title ?? paper.paper_title ?? "论文索引"
-  const detailOverview = draft?.overview || overviewFor(index, draft)
+  const l1Overview = l1Query.data?.status === "completed"
+    ? l1Query.data.overview?.trim()
+    : ""
 
   return (
     <article className="rounded-lg border bg-background p-3">
@@ -306,7 +296,7 @@ function PaperIndexCard({
             <h3 className="font-medium">{title}</h3>
           </div>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
-            {l2Query.isPending ? "正在读取论文索引…" : overviewFor(index, draft)}
+            {l1Query.isPending ? "正在读取论文概述…" : l1Overview || "全局 L1 概述暂不可用"}
           </p>
         </div>
         <span className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
@@ -340,17 +330,12 @@ function PaperIndexCard({
               <details className="group rounded border bg-muted/20 p-2">
                 <summary className="flex cursor-pointer list-none items-center gap-1 text-sm font-medium">
                   <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
-                  Overview
-                </summary>
-                <p className="mt-2 text-sm leading-6">{detailOverview}</p>
-              </details>
-              <details className="group rounded border bg-muted/20 p-2">
-                <summary className="flex cursor-pointer list-none items-center gap-1 text-sm font-medium">
-                  <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
                   Header
                 </summary>
                 <div className="mt-2 grid gap-1">
-                  {Object.entries(index.header ?? {}).map(([key, value]) => (
+                  {Object.entries(index.header ?? {})
+                    .filter(([key]) => key !== "Abstract")
+                    .map(([key, value]) => (
                     <details key={key} className="rounded bg-background px-2 py-1.5 text-xs">
                       <summary className="cursor-pointer select-none font-medium text-muted-foreground">
                         {key}

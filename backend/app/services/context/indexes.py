@@ -25,6 +25,7 @@ from ...repositories.context_indexes import (
     save_workspace_paper_index_failure,
 )
 from ...repositories.paper_sections import get_paper_section, list_paper_sections
+from ...repositories.paper_l1_overviews import get_paper_l1_overview
 from ...repositories.papers import get_paper_record
 from ...repositories.uploads import existing_accessible_paper_ids
 from ...repositories.workspaces import workspace_context
@@ -160,7 +161,7 @@ def workspace_spec_hints(
                 "title": str(paper.title),
                 "abstract": str(paper.abstract),
                 "section_catalog": [
-                    {"section_id": str(section["section_id"]), "title": _section_title(str(section["content"]), str(section["section_id"]))}
+                    {"section_id": str(section["section_id"]), "title": str(section["title"])}
                     for section in sections[:40]
                 ],
                 "previews": _bounded_previews(sections),
@@ -425,11 +426,10 @@ def submit_paper_index_draft_v1(
             {"title": topic["title"], "quotes": topic["quotes"]}
             for topic in kept_topics
         ]
-        overview = _single_line(str(normalized_draft["overview"]))
         resolved_draft = _resolved_v1_draft(
-            overview, normalized_draft["header"], kept_topics
+            normalized_draft["header"], kept_topics
         )
-        index_markdown = _render_v1_markdown(overview, header, rendered_topics)
+        index_markdown = _render_v1_markdown(header, rendered_topics)
         match_locations = _v1_match_locations(kept_topics)
         logger.info(
             "paper_index_markdown_rendered paper_id=%s kept_topic_count=%s kept_quote_count=%s",
@@ -617,10 +617,9 @@ def _v1_match_locations(kept_topics: list[dict[str, Any]]) -> list[dict[str, Any
 
 
 def _resolved_v1_draft(
-    overview: str, header: dict[str, Any], kept_topics: list[dict[str, Any]]
+    header: dict[str, Any], kept_topics: list[dict[str, Any]]
 ) -> dict[str, Any]:
     return {
-        "overview": overview,
         "header": header,
         "content": [
             {
@@ -652,17 +651,14 @@ def _render_v1_header(
         "Title": display(paper.title),
         "Year": display(str(paper.published_at)[:4]),
         "Venue": display(paper.venue or paper.source),
-        "Abstract": display(paper.abstract),
     }
     for field in header_spec["fields"]:
         header[str(field["label"])] = display(header_draft.get(str(field["key"])))
     return header
 
 
-def _render_v1_markdown(
-    overview: str, header: dict[str, str], topics: list[dict[str, Any]]
-) -> str:
-    lines = ["## Overview", "", overview or "Not stated", "", "## Header", ""]
+def _render_v1_markdown(header: dict[str, str], topics: list[dict[str, Any]]) -> str:
+    lines = ["## Header", ""]
     lines.extend(f"{key}: {value}" for key, value in header.items())
     lines.extend(["", "## Content"])
     for topic_index, topic in enumerate(topics, start=1):
@@ -809,6 +805,9 @@ def render_workspace_context_index_from_completed(
             and serialized["source_hash"] == item.get("source_hash")
             and serialized["spec_hash"] == spec_hash
         ):
+            l1 = get_paper_l1_overview(conn, int(item["paper_id"]))
+            if l1 is not None and str(l1.get("status")) == "completed":
+                serialized["l1_overview"] = _single_line(str(l1.get("overview") or ""))
             completed.append(serialized)
     fingerprint = workspace_fingerprint(workspace_id, scope, spec_hash)
     markdown = render_workspace_context_index(
@@ -955,7 +954,7 @@ def render_workspace_context_index(
     ]
     for index in paper_indexes:
         header = index["header"]
-        overview = _paper_index_overview(index)
+        overview = _paper_l1_overview(index)
         topic_titles = _paper_index_topic_titles(index)
         lines.extend(
             [
@@ -1185,15 +1184,56 @@ def serialize_paper_context_index(value: dict[str, Any]) -> dict[str, Any]:
         "source_hash": str(value.get("source_hash") or ""),
         "status": str(value.get("status") or "not_ready"),
         "error": value.get("error"),
-        "raw_markdown": str(value.get("raw_markdown") or ""),
-        "index_markdown": str(value.get("index_markdown") or ""),
-        "header": {str(key): str(item) for key, item in header.items()},
+        "raw_markdown": _public_l2_raw_markdown(value.get("raw_markdown")),
+        "index_markdown": _public_l2_index_markdown(value.get("index_markdown")),
+        "header": {
+            str(key): str(item)
+            for key, item in header.items()
+            if str(key) != "Abstract"
+        },
         "evidence": evidence,
         "evidence_count": len(evidence),
         "content_hash": str(value.get("content_hash") or ""),
         "created_at": value.get("created_at"),
         "updated_at": value.get("updated_at"),
     }
+
+
+def _public_l2_raw_markdown(value: Any) -> str:
+    text = str(value or "")
+    draft = _decode_object(text)
+    if not draft or "overview" not in draft:
+        return text
+    public_draft = dict(draft)
+    public_draft.pop("overview", None)
+    return canonical_json(public_draft)
+
+
+def _public_l2_index_markdown(value: Any) -> str:
+    lines = str(value or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    public_lines: list[str] = []
+    skipping_overview = False
+    in_header = False
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "## Overview":
+            skipping_overview = True
+            continue
+        if skipping_overview:
+            if stripped.startswith("## "):
+                skipping_overview = False
+            else:
+                continue
+        if stripped == "## Header":
+            in_header = True
+        elif stripped.startswith("## "):
+            in_header = False
+        if in_header and stripped.startswith("Abstract:"):
+            continue
+        public_lines.append(line)
+
+    return "\n".join(public_lines).strip() + "\n" if public_lines else ""
 
 
 def serialize_workspace_context_index(value: dict[str, Any]) -> dict[str, Any]:
@@ -1345,16 +1385,9 @@ def _decode_list(value: Any) -> list[dict[str, Any]]:
     return [item for item in decoded if isinstance(item, dict)] if isinstance(decoded, list) else []
 
 
-def _paper_index_overview(index: dict[str, Any]) -> str:
-    draft = _decode_object(index.get("raw_markdown"))
-    overview = _single_line(str(draft.get("overview") or ""))
-    if overview:
-        return _shorten(overview, 360)
-
-    header = index.get("header") or {}
-    problem = _usable_header_value(header.get("Problem") or header.get("problem"))
-    method = _usable_header_value(header.get("Method") or header.get("method"))
-    return _shorten(" ".join(value for value in (problem, method) if value), 360) or "Not stated"
+def _paper_l1_overview(index: dict[str, Any]) -> str:
+    overview = _single_line(str(index.get("l1_overview") or ""))
+    return _shorten(overview, 360) or "Not available"
 
 
 def _paper_index_topic_titles(index: dict[str, Any], limit: int = 3) -> list[str]:

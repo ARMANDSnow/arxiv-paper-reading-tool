@@ -32,6 +32,7 @@ from ..agent.subagent.index_builder import build_paper_index_with_agent
 from ..agent.subagent.header_spec_designer import design_workspace_header_spec_with_agent
 from ..context.indexes import (
     ensure_workspace_context_spec,
+    render_workspace_context_index_from_completed,
     workspace_scope_snapshot,
 )
 from ..context.specs import (
@@ -241,6 +242,19 @@ class WorkspaceBuildExecutor:
                 f"paper:{int(row['paper_id'])} {str(row['error'] or 'paper_index_failed')}"
                 for row in terminal_failures
             ]
+            update_workspace_build_phase(
+                conn,
+                job_id=job_id,
+                worker_id=self.worker_id,
+                lease_generation=generation,
+                phase="render",
+            )
+            render_workspace_context_index_from_completed(
+                conn,
+                workspace_id=workspace_id,
+                user_id=user_id,
+                failures=failures,
+            )
             finish_workspace_build_job(
                 conn,
                 job_id=job_id,

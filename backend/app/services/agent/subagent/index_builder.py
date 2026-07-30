@@ -37,9 +37,6 @@ sections already returned unless you need to recover from a tool error.
 Fill the Header fields from the Header Spec supplied in the user message.
 Use null when a Header field is not clearly stated or does not apply. Do not invent information merely to fill a field.
 
-Write one short, independently readable Overview of at most 320 characters. State
-only the research problem, main method, and most important conclusion.
-
 Create between 1 and 10 Content topics representing the paper's most important ideas.
 Each topic contains between 1 and 6 independent exact sentences copied from the paper.
 The sentences do not need to be adjacent and do not need to come from the same section.
@@ -51,7 +48,6 @@ The final action must call submit_paper_index with the PaperIndexDraft itself as
 the top-level arguments. Use exactly this shape:
 
 {
-  "overview": "Short problem, method, and core conclusion.",
   "header": {"header_key": null},
   "content": [
     {
@@ -63,7 +59,7 @@ the top-level arguments. Use exactly this shape:
   ]
 }
 
-overview, header, and content are the top-level arguments of submit_paper_index.
+header and content are the top-level arguments of submit_paper_index.
 """
 
 
@@ -100,7 +96,6 @@ class PaperContentTopicDraft(BaseModel):
 class PaperIndexDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    overview: str = Field(min_length=1, max_length=320)
     header: dict[str, str | None]
     content: list[PaperContentTopicDraft] = Field(min_length=1, max_length=10)
 
@@ -226,7 +221,7 @@ class BuilderToolRegistry:
             "sections": [
                 {
                     "section_id": str(section["section_id"]),
-                    "title": str(section["content"]).splitlines()[0][:240],
+                    "title": str(section["title"]),
                 }
                 for section in sections
             ],
@@ -356,7 +351,6 @@ def build_paper_index_with_agent(
                     f"Title: {paper.title}",
                     f"Year: {str(paper.published_at)[:4]}",
                     f"Venue: {paper.venue or paper.source}",
-                    f"Abstract: {str(paper.abstract)[:1200]}",
                     f"Source hash: {source_hash}",
                     "This paper index uses the following Header Spec:",
                     *[
@@ -382,10 +376,13 @@ def build_paper_index_with_agent(
         tools=tools,
         limits=AgentRuntimeLimits(max_turns=16, max_tool_calls=24, max_tool_calls_per_turn=3, max_seconds=240),
     ):
-        if event.kind == "tool_completed" and event.data.get("tool_name") == "submit_paper_index":
-            result = event.data.get("result")
-            if isinstance(result, dict) and "error" in result:
-                continue
+        if (
+            event.kind == "tool_completed"
+            and event.data.get("tool_name") == "submit_paper_index"
+            and isinstance(event.data.get("result"), dict)
+            and event.data["result"].get("status") == "completed"
+        ):
+            break
     if context.submitted is None:
         raise ValueError(context.last_submission_error or "paper_index_builder_did_not_submit")
     return context.submitted

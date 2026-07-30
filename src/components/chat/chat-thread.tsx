@@ -32,7 +32,12 @@ import {
 import { createContext, useContext, useMemo, useRef, useState } from "react"
 import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
-import { API_BASE, fetchChatMessages, updateChatThreadHead } from "@/api"
+import {
+  API_BASE,
+  addPaperToWorkspace,
+  fetchChatMessages,
+  updateChatThreadHead,
+} from "@/api"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
@@ -56,6 +61,7 @@ type ChatThreadProps = {
 
 type ChatScope = {
   threadId: string
+  workspaceId?: string | null
 }
 
 const ChatScopeContext = createContext<ChatScope | null>(null)
@@ -281,7 +287,67 @@ function ContextTrace() {
 }
 
 function ToolCallCard({ toolName, args, result, isError }: ToolCallMessagePartProps) {
+  const scope = useContext(ChatScopeContext)
+  const queryClient = useQueryClient()
+  const [addingPaperId, setAddingPaperId] = useState<number | null>(null)
+  const [addedPaperIds, setAddedPaperIds] = useState<Set<number>>(
+    () => new Set(),
+  )
   const level = contextLevel(toolName)
+  const resultRecord = result && typeof result === "object"
+    ? result as Record<string, unknown>
+    : null
+  const argsRecord = args && typeof args === "object"
+    ? args as Record<string, unknown>
+    : null
+  const paperId = typeof resultRecord?.paper_id === "number"
+    ? resultRecord.paper_id
+    : typeof argsRecord?.paper_id === "number"
+      ? argsRecord.paper_id
+      : null
+  const canAddToWorkspace = resultRecord?.error === "paper_not_in_context_scope"
+    && Boolean(scope?.workspaceId)
+    && paperId !== null
+  const localSearchItems = toolName === "search_papers_from_local"
+    && Boolean(scope?.workspaceId)
+    && Array.isArray(resultRecord?.items)
+    ? resultRecord.items.flatMap((item) => {
+      if (!item || typeof item !== "object") return []
+      const candidate = item as Record<string, unknown>
+      return typeof candidate.paper_id === "number" && typeof candidate.title === "string"
+        ? [{ paperId: candidate.paper_id, title: candidate.title }]
+        : []
+    })
+    : []
+
+  async function addToWorkspace(targetPaperId: number) {
+    if (!scope?.workspaceId) return
+    setAddingPaperId(targetPaperId)
+    try {
+      const response = await addPaperToWorkspace(
+        scope.workspaceId,
+        targetPaperId,
+      )
+      setAddedPaperIds((current) => new Set(current).add(response.paper_id))
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.workspaceContextIndex(scope.workspaceId),
+      })
+      toast.success(
+        response.membership_status === "already_present"
+          ? "该论文已在当前 Workspace"
+          : "论文已加入当前 Workspace，请在 Workspace 卡片重新构建索引",
+      )
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "加入 Workspace 失败",
+      )
+    } finally {
+      setAddingPaperId(null)
+    }
+  }
+
   return (
     <div className={`my-2 rounded-xl border px-3 py-2.5 ${isError ? "border-destructive/40 bg-destructive/5" : "bg-muted/45"}`}>
       <div className="flex items-center gap-2 text-xs">
@@ -295,6 +361,70 @@ function ToolCallCard({ toolName, args, result, isError }: ToolCallMessagePartPr
           <summary className="cursor-pointer select-none">查看参数</summary>
           <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-background/70 p-2">{JSON.stringify(args, null, 2)}</pre>
         </details>
+      ) : null}
+      {canAddToWorkspace ? (
+        <div className="mt-3 border-t pt-3">
+          <p className="mb-2 text-xs text-muted-foreground">
+            这篇论文不在当前 Workspace。可先加入多篇论文，再从 Workspace 卡片重新构建索引。
+          </p>
+          <Button
+            size="sm"
+            disabled={addingPaperId === paperId || addedPaperIds.has(paperId)}
+            onClick={() => void addToWorkspace(paperId)}
+          >
+            <RefreshCw
+              className={
+                addingPaperId === paperId
+                  ? "size-3.5 animate-spin"
+                  : "size-3.5"
+              }
+            />
+            {addingPaperId === paperId
+              ? "正在加入…"
+              : addedPaperIds.has(paperId)
+                ? "已加入"
+                : "加入 Workspace"}
+          </Button>
+        </div>
+      ) : null}
+      {localSearchItems.length ? (
+        <div className="mt-3 grid gap-2 border-t pt-3">
+          <p className="text-xs text-muted-foreground">
+            以下检索结果不在当前 Workspace，可直接加入：
+          </p>
+          {localSearchItems.map((item) => (
+            <div
+              key={item.paperId}
+              className="flex flex-wrap items-center justify-between gap-2 rounded border bg-background/60 p-2"
+            >
+              <span className="min-w-0 flex-1 text-xs font-medium">
+                {item.title}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={
+                  addingPaperId === item.paperId
+                  || addedPaperIds.has(item.paperId)
+                }
+                onClick={() => void addToWorkspace(item.paperId)}
+              >
+                <RefreshCw
+                  className={
+                    addingPaperId === item.paperId
+                      ? "size-3.5 animate-spin"
+                      : "size-3.5"
+                  }
+                />
+                {addingPaperId === item.paperId
+                  ? "正在加入…"
+                  : addedPaperIds.has(item.paperId)
+                    ? "已加入"
+                    : "加入 Workspace"}
+              </Button>
+            </div>
+          ))}
+        </div>
       ) : null}
     </div>
   )
@@ -559,7 +689,7 @@ export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, 
   const runtime = useLocalRuntime(adapter, { adapters: { history } })
 
   return (
-    <ChatScopeContext.Provider value={{ threadId: thread.id }}>
+    <ChatScopeContext.Provider value={{ threadId: thread.id, workspaceId }}>
       <AssistantRuntimeProvider runtime={runtime}>
         <ChatSurface
           emptyTitle={emptyTitle}
