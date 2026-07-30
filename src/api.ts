@@ -248,6 +248,25 @@ export async function buildWorkspaceContextIndex(
   })
 }
 
+export type WorkspaceAddPaperResult = {
+  workspace_id: string
+  paper_id: number
+  membership_status: "added" | "already_present" | "moved"
+}
+
+export async function addPaperToWorkspace(
+  workspaceId: string,
+  paperId: number,
+): Promise<WorkspaceAddPaperResult> {
+  return request<WorkspaceAddPaperResult>(
+    `/api/workspaces/${workspaceId}/papers/add`,
+    {
+      method: "POST",
+      body: JSON.stringify({ paper_id: paperId }),
+    },
+  )
+}
+
 export async function fetchLatestWorkspaceBuildJob(workspaceId: string): Promise<WorkspaceBuildJob> {
   return request<WorkspaceBuildJob>(`/api/workspaces/${workspaceId}/build-jobs/latest`)
 }

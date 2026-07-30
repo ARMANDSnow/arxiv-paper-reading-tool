@@ -7,6 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...auth.dependencies import CurrentUser
 from ...db.connection import connect
+from ...repositories.context_indexes import mark_workspace_indexes_for_folder_stale
+from ...repositories.projects import ProjectConflictError, add_project_items
+from ...repositories.uploads import paper_is_accessible
 from ...repositories.workspaces import create_workspace, delete_workspace, get_workspace, list_workspaces, update_workspace
 from ...repositories.workspace_builds import (
     enqueue_workspace_build_job,
@@ -75,6 +78,59 @@ class WorkspaceBuildRequest(BaseModel):
         if self.header_mode != "custom" and self.header_fields:
             raise ValueError("workspace_header_fields_only_supported_for_custom")
         return self
+
+
+class WorkspaceAddPaperRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paper_id: int = Field(ge=1)
+
+
+def _add_paper_to_workspace(
+    conn: Any,
+    *,
+    workspace_id: str,
+    paper_id: int,
+    user_id: int,
+) -> str:
+    workspace = get_workspace(conn, workspace_id, user_id)
+    project_id = workspace.get("project_id")
+    if project_id is not None:
+        result = add_project_items(conn, str(project_id), user_id, [paper_id])
+        if result["failed"]:
+            raise ValueError("paper not found")
+        return "added" if result["added_paper_ids"] else "already_present"
+
+    folder_id = workspace.get("folder_id")
+    if folder_id is None:
+        raise ValueError("workspace source unavailable")
+    if not paper_is_accessible(conn, paper_id, user_id):
+        raise ValueError("paper not found")
+
+    item = conn.execute(
+        "SELECT id, folder_id FROM library_items WHERE user_id = ? AND paper_id = ?",
+        (user_id, paper_id),
+    ).fetchone()
+    if item is None:
+        conn.execute(
+            "INSERT INTO library_items (user_id, paper_id, folder_id) VALUES (?, ?, ?)",
+            (user_id, paper_id, folder_id),
+        )
+        mark_workspace_indexes_for_folder_stale(conn, int(folder_id))
+        conn.commit()
+        return "added"
+    if int(item["folder_id"]) == int(folder_id):
+        return "already_present"
+
+    previous_folder_id = int(item["folder_id"])
+    conn.execute(
+        "UPDATE library_items SET folder_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+        (folder_id, int(item["id"]), user_id),
+    )
+    mark_workspace_indexes_for_folder_stale(conn, previous_folder_id)
+    mark_workspace_indexes_for_folder_stale(conn, int(folder_id))
+    conn.commit()
+    return "moved"
 
 
 @router.get("")
@@ -149,6 +205,34 @@ def workspace_paper_context_index(workspace_id: str, paper_id: int, user: Curren
             return get_current_paper_context_index(conn, workspace_id, paper_id, user.id)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="workspace not found") from exc
+
+
+@router.post(
+    "/{workspace_id}/papers/add",
+)
+def workspace_add_paper(
+    workspace_id: str,
+    payload: WorkspaceAddPaperRequest,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    with connect() as conn:
+        try:
+            membership_status = _add_paper_to_workspace(
+                conn,
+                workspace_id=workspace_id,
+                paper_id=payload.paper_id,
+                user_id=user.id,
+            )
+        except ProjectConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            status_code = 404 if str(exc) in {"workspace not found", "paper not found"} else 422
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    return {
+        "workspace_id": workspace_id,
+        "paper_id": payload.paper_id,
+        "membership_status": membership_status,
+    }
 
 
 @router.post("/{workspace_id}/context-index/build", status_code=status.HTTP_202_ACCEPTED)

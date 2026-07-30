@@ -106,6 +106,27 @@ def _paper_in_context_scope(context: AgentToolContext, paper_id: int) -> bool:
         )
 
 
+def _workspace_scope_error(paper_id: int) -> dict[str, Any]:
+    return {
+        "error": "paper_not_in_context_scope",
+        "paper_id": paper_id,
+        "details": [
+            {
+                "path": "paper_id",
+                "message": (
+                    "This paper is not in the current Workspace. Stop further paper "
+                    "searches and section reads for it."
+                ),
+                "type": "business_rule",
+            }
+        ],
+        "guidance": (
+            "Tell the user: 该论文不在当前 Workspace；请先加入该 Workspace，"
+            "并重新构建三级索引，然后再查询。"
+        ),
+    }
+
+
 def _read_abstract(context: AgentToolContext, payload: PaperReadInput) -> dict[str, Any]:
     paper = _resolve_paper(context, payload.paper_ref, persist_arxiv=False)
     if isinstance(paper, PaperCandidate):
@@ -232,7 +253,7 @@ def _read_workspace_paper_section(
             context.user_id,
             paper_id,
         ):
-            raise ValueError("paper_not_in_context_scope")
+            return _workspace_scope_error(paper_id)
         current_index = read_paper_context_index(
             conn,
             context.workspace_id,
@@ -272,7 +293,7 @@ def _list_workspace_paper_sections(
             context.user_id,
             paper_id,
         ):
-            raise ValueError("paper_not_in_context_scope")
+            return _workspace_scope_error(paper_id)
         current_index = read_paper_context_index(
             conn,
             context.workspace_id,
