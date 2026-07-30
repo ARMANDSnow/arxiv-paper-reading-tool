@@ -22,6 +22,7 @@ from .migrations import (
     V16_MIGRATION,
     V17_MIGRATION,
     V18_MIGRATION,
+    V19_MIGRATION,
     apply_migrations,
 )
 from .migrations.v10 import PAPER_PROCESSING_SCHEMA_SQL
@@ -29,7 +30,7 @@ from .migrations.v14 import create_fresh_task3_schema
 from .migrations.v15 import create_fresh_project_collection_schema
 
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 class IncompatibleSchemaError(RuntimeError):
@@ -382,6 +383,7 @@ def _assert_schema_compatible(conn: sqlite3.Connection) -> None:
         != {
             "paper_id": ("INTEGER", 1, 1),
             "section_id": ("TEXT", 1, 2),
+            "title": ("TEXT", 1, 0),
             "content": ("TEXT", 1, 0),
         }
         or ("paper_id", "papers", "id", "CASCADE") not in section_fks
@@ -491,7 +493,7 @@ def _assert_schema_compatible(conn: sqlite3.Connection) -> None:
 def init_schema(conn: sqlite3.Connection) -> None:
     tables = _schema_tables(conn)
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    if tables and version in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}:
+    if tables and version in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}:
         apply_migrations(
             conn,
             [
@@ -511,6 +513,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
                 V16_MIGRATION,
                 V17_MIGRATION,
                 V18_MIGRATION,
+                V19_MIGRATION,
             ],
             target_version=SCHEMA_VERSION,
         )
@@ -614,6 +617,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS paper_sections (
             paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
             section_id TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
             content TEXT NOT NULL,
             PRIMARY KEY (paper_id, section_id)
         );

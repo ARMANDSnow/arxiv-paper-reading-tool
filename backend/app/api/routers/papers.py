@@ -151,7 +151,8 @@ def paper_sections(paper_id: int, user: CurrentUser) -> dict[str, Any]:
                 {
                     "paper_id": int(section["paper_id"]),
                     "section_id": str(section["section_id"]),
-                    "title": str(section["content"]).splitlines()[0][:240],
+                    "title": str(section["title"]),
+                    "content": str(section["content"]),
                 }
                 for section in list_paper_sections(conn, paper_id)
             ]

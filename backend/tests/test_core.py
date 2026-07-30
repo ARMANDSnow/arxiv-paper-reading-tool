@@ -1750,7 +1750,7 @@ The evaluation improves performance across representative workloads."""
     assert {
         str(row["name"])
         for row in conn.execute("PRAGMA table_info(paper_sections)").fetchall()
-    } == {"paper_id", "section_id", "content"}
+    } == {"paper_id", "section_id", "title", "content"}
 
     project = create_project(conn, 1, "Tiered Context Project", "L1 render source")
     add_project_item(conn, str(project["id"]), 1, "paper", paper_id=paper_id)

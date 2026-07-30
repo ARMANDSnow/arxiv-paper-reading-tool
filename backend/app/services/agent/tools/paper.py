@@ -169,7 +169,13 @@ def _list_paper_sections(context: AgentToolContext, payload: PaperReadInput) -> 
         "paper_ref": f"paper:{paper_id}",
         "requested_ref": payload.paper_ref,
         "title": paper.title,
-        "sections": [{"section_id": str(section["section_id"])} for section in sections],
+        "sections": [
+            {
+                "section_id": str(section["section_id"]),
+                "title": str(section["title"]),
+            }
+            for section in sections
+        ],
         "source_hash": current_index["source_hash"],
     }
 
@@ -206,6 +212,7 @@ def _read_paper_section(context: AgentToolContext, payload: PaperSectionReadInpu
         "requested_ref": payload.paper_ref,
         "title": paper.title,
         "section_id": str(section["section_id"]),
+        "section_title": str(section["title"]),
         "content": str(section["content"]),
         "source_hash": current_index["source_hash"],
     }
@@ -245,6 +252,7 @@ def _read_workspace_paper_section(
         "paper_ref": f"paper:{paper_id}",
         "title": paper.title,
         "section_id": str(section["section_id"]),
+        "section_title": str(section["title"]),
         "content": str(section["content"]),
         "source_hash": current_index["source_hash"],
     }
@@ -283,6 +291,12 @@ def _list_workspace_paper_sections(
         "paper_id": paper_id,
         "paper_ref": f"paper:{paper_id}",
         "title": paper.title,
-        "sections": [{"section_id": str(section["section_id"])} for section in sections],
+        "sections": [
+            {
+                "section_id": str(section["section_id"]),
+                "title": str(section["title"]),
+            }
+            for section in sections
+        ],
         "source_hash": current_index["source_hash"],
     }

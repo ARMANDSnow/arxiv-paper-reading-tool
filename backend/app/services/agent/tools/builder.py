@@ -47,7 +47,7 @@ def build_agent_tool_registry(
         definitions.append(
             AgentToolDefinition(
                 "list_paper_sections",
-                "L3 navigation: List section IDs for a Workspace paper. "
+                "L3 navigation: List section IDs and titles for a Workspace paper. "
                 "Use this only when the relevant section is not already identified "
                 "by the injected L2 context or the user.",
                 WorkspacePaperReadInput,
@@ -93,7 +93,7 @@ def build_agent_tool_registry(
                 ),
                 AgentToolDefinition(
                     "list_paper_sections",
-                    "After L2, list only explicit section IDs for a parsed paper. This tool never returns section text.",
+                    "After L2, list section IDs and titles for a parsed paper. This tool never returns section text.",
                     PaperReadInput,
                     _list_paper_sections,
                 ),

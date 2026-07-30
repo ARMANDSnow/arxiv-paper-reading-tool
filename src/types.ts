@@ -110,6 +110,7 @@ export type PaperDocument = {
 export type PaperSection = {
   paper_id: number;
   section_id: string;
+  title: string;
   content: string;
 };
 
