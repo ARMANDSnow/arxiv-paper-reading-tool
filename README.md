@@ -119,7 +119,7 @@ FastAPI 后端按 `api -> services -> repositories -> db` 分层；认证依赖�
 - 最小 Agent 工具：Paper Chat 只暴露当前论文概况与当前论文章节；Workspace/Deep Research 按各自范围暴露 Workspace/arXiv、索引、章节和 `load_skill`；ACL 在工具边界强制执行
 - 上下文与工具记录：assistant tool call、参数、结果、错误和最终回答按真实顺序持久化为原生 `tool-call` content parts，可从历史消息重建下一轮模型输入
 - 研究项目：在“我的资料库”管理 Run/论文/固定报告版本，查看 Coverage、主题簇、时间线、可键盘操作关系图、Artifact 版本和 Citation→Evidence，并支持 stale/inaccessible 投影与重新分析
-- 单篇阅读工作台：PDF/解析文本/概要/笔记与 Chat 并排；Chat 自动识别当前论文，无需 Workspace 或用户重复输入论文编号，并支持消息编辑、重新生成、分支和服务端历史
+- 单篇阅读工作台：PDF/解析文本/概要/笔记与 Chat 并排；桌面并排模式下阅读区和 Chat 各自滚动，Chat 输入框保持可见；Chat 自动识别当前论文，无需 Workspace 或用户重复输入论文编号，并支持消息编辑、重新生成、分支和服务端历史
 - 后端跨论文问答：Agent 通过 FTS5 与语义重排搜索当前正文 Chunk，只允许引用已打开证据；当前无独立前端入口
 - 学习管理：收藏、笔记、评论、阅读历史、关注主题和对比阅读
 - 组件边界：Agent Runtime 只负责“模型选择 action → 调用工具 → 追加 observation → 继续/停止”；论文业务语义仅存在于 prompt、Skill 和工具适配器

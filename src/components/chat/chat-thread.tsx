@@ -48,6 +48,7 @@ import {
   useWorkspaceContextIndexQuery,
   useWorkspacesQuery,
 } from "@/lib/query-hooks"
+import { cn } from "@/lib/utils"
 import type { ChatContentPart, ChatThread, ChatToolCallPart } from "@/types"
 
 type ChatThreadProps = {
@@ -57,6 +58,7 @@ type ChatThreadProps = {
   placeholder: string
   hero?: boolean
   workspaceSelectionEnabled?: boolean
+  viewportClassName?: string
 }
 
 type ChatScope = {
@@ -612,7 +614,7 @@ function WorkspaceL2Notice({ workspaceId }: { workspaceId: string }) {
   )
 }
 
-function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspaceSelectionEnabled = false, workspaceId, onWorkspaceChange }: Omit<ChatThreadProps, "thread"> & { workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
+function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspaceSelectionEnabled = false, viewportClassName, workspaceId, onWorkspaceChange }: Omit<ChatThreadProps, "thread"> & { workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
   const messageCount = useAuiState((state) => state.thread.messages.length)
 
   if (hero && messageCount === 0) {
@@ -634,7 +636,7 @@ function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspac
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       {workspaceId ? <WorkspaceL2Notice workspaceId={workspaceId} /> : null}
-      <ThreadPrimitive.Viewport className="flex min-h-0 flex-1 flex-col overflow-y-auto py-3">
+      <ThreadPrimitive.Viewport className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto py-3", viewportClassName)}>
         <ThreadPrimitive.Empty>
           <div className="m-auto grid max-w-sm gap-2 px-6 text-center">
             <strong className="text-base">{emptyTitle}</strong>
@@ -650,7 +652,7 @@ function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspac
   )
 }
 
-export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, hero = false, workspaceSelectionEnabled = false }: ChatThreadProps) {
+export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, hero = false, workspaceSelectionEnabled = false, viewportClassName }: ChatThreadProps) {
   const persistedIdsRef = useRef(new Set<string>())
   const [workspaceId, setWorkspaceId] = useState(thread.workspace_id)
   const queryClient = useQueryClient()
@@ -697,6 +699,7 @@ export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, 
           placeholder={placeholder}
           hero={hero}
           workspaceSelectionEnabled={workspaceSelectionEnabled}
+          viewportClassName={viewportClassName}
           workspaceId={workspaceId}
           onWorkspaceChange={setWorkspaceId}
         />

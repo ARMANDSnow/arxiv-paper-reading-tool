@@ -275,12 +275,15 @@ export function PaperDetailPage() {
         </div>
       ) : null}
 
-      <div className={cn("grid min-h-[620px] gap-4", layout === "split" && "xl:grid-cols-2")}>
+      <div className={cn(
+        "grid min-h-[620px] gap-4",
+        layout === "split" && "xl:h-[calc(100dvh-6rem)] xl:grid-cols-2",
+      )}>
         {layout !== "chat" ? (
-          <Card className="min-w-0 overflow-hidden">
+          <Card className={cn("min-w-0 overflow-hidden", layout === "split" && "xl:h-full xl:min-h-0")}>
             <Tabs value={workspaceTab} onValueChange={(value) => {
               if (value === "source" || value === "summary" || value === "notes") setWorkspaceTab(value)
-            }} className="flex h-full min-h-[620px] flex-col">
+            }} className={cn("flex h-full min-h-[620px] flex-col", layout === "split" && "xl:min-h-0")}>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
                 <TabsList>
                   <TabsTrigger value="source"><BookOpen className="size-4" />原文</TabsTrigger>
@@ -292,13 +295,13 @@ export function PaperDetailPage() {
                   <Button size="sm" className="min-h-11" variant={sourceView === "text" ? "secondary" : "ghost"} onClick={() => setSourceView("text")} disabled={!documentReady}>解析文本</Button>
                 </div> : null}
               </div>
-              <TabsContent value="source" className="mt-0 min-h-0 flex-1 overflow-auto p-0">
-                {workspaceTab === "source" && sourceView === "pdf" && pdfUrl ? <iframe title={paper.title} src={pdfUrl} className="h-[720px] w-full bg-muted" /> : documentReady ? <div className="p-5">{hasEvidenceTarget ? sectionsQuery.isLoading ? <p className="mb-4 text-sm text-muted-foreground" aria-live="polite">正在定位 Citation Evidence…</p> : sectionsQuery.isError ? <p className="mb-4 text-sm text-destructive" role="alert">Evidence 定位失败；未用全文缓存伪装定位结果。</p> : evidenceSection ? <section ref={evidenceRef} tabIndex={-1} className="mb-5 min-w-0 rounded-xl border border-primary/35 bg-primary/5 p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Citation Evidence 定位" role="status"><p className="text-xs font-semibold text-primary">Citation Evidence · Section {evidenceSection.section_id}</p><h2 className="mt-1 break-words text-sm font-semibold [overflow-wrap:anywhere]">{evidenceSection.section_id}</h2><blockquote className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 [overflow-wrap:anywhere]"><mark className="rounded bg-[var(--status-waiting-bg)] px-0.5 text-foreground">{evidenceSection.content}</mark></blockquote></section> : <p className="mb-4 text-sm text-destructive" role="alert">当前论文中不存在该 Evidence Section。</p> : null}<MarkdownBlock content={paper.document?.content_markdown ?? ""} className="max-w-none" /></div> : <AppEmptyState title={paper.preparation.status === "failed" ? "全文加工失败" : paper.preparation.status === "not_queued" ? "暂无可用全文" : "全文正在后台准备"} description={paper.preparation.status === "failed" ? "可点击顶部按钮重试。" : paper.preparation.status === "not_queued" ? paper.pdf.source_available ? "尚未加入加工队列，可点击顶部按钮开始。" : "当前论文没有可用 PDF 来源。" : "导入后会自动下载、解析并建立索引，无需停留在本页。"} />}
+              <TabsContent value="source" className="mt-0 min-h-0 flex-1 overflow-auto overscroll-contain p-0 [scrollbar-gutter:stable]">
+                {workspaceTab === "source" && sourceView === "pdf" && pdfUrl ? <iframe title={paper.title} src={pdfUrl} className="h-full min-h-[560px] w-full bg-muted" /> : documentReady ? <div className="p-5">{hasEvidenceTarget ? sectionsQuery.isLoading ? <p className="mb-4 text-sm text-muted-foreground" aria-live="polite">正在定位 Citation Evidence…</p> : sectionsQuery.isError ? <p className="mb-4 text-sm text-destructive" role="alert">Evidence 定位失败；未用全文缓存伪装定位结果。</p> : evidenceSection ? <section ref={evidenceRef} tabIndex={-1} className="mb-5 min-w-0 rounded-xl border border-primary/35 bg-primary/5 p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Citation Evidence 定位" role="status"><p className="text-xs font-semibold text-primary">Citation Evidence · Section {evidenceSection.section_id}</p><h2 className="mt-1 break-words text-sm font-semibold [overflow-wrap:anywhere]">{evidenceSection.section_id}</h2><blockquote className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 [overflow-wrap:anywhere]"><mark className="rounded bg-[var(--status-waiting-bg)] px-0.5 text-foreground">{evidenceSection.content}</mark></blockquote></section> : <p className="mb-4 text-sm text-destructive" role="alert">当前论文中不存在该 Evidence Section。</p> : null}<MarkdownBlock content={paper.document?.content_markdown ?? ""} className="max-w-none" /></div> : <AppEmptyState title={paper.preparation.status === "failed" ? "全文加工失败" : paper.preparation.status === "not_queued" ? "暂无可用全文" : "全文正在后台准备"} description={paper.preparation.status === "failed" ? "可点击顶部按钮重试。" : paper.preparation.status === "not_queued" ? paper.pdf.source_available ? "尚未加入加工队列，可点击顶部按钮开始。" : "当前论文没有可用 PDF 来源。" : "导入后会自动下载、解析并建立索引，无需停留在本页。"} />}
               </TabsContent>
-              <TabsContent value="summary" className="mt-0 min-h-0 flex-1 overflow-auto p-5">
+              <TabsContent value="summary" className="mt-0 min-h-0 flex-1 overflow-auto overscroll-contain p-5 [scrollbar-gutter:stable]">
                 {currentSummary ? <div className="grid gap-4"><div className="text-xs text-muted-foreground">{currentSummary.model} · {formatLocalDateTime(currentSummary.created_at)}</div><MarkdownBlock content={currentSummary.content} className="max-w-none" /></div> : <AppEmptyState title="还没有全文概要" description={documentReady ? "点击顶部“生成概要”。" : "请先完成论文全文解析。"} />}
               </TabsContent>
-              <TabsContent value="notes" className="mt-0 min-h-0 flex-1 overflow-auto p-5">
+              <TabsContent value="notes" className="mt-0 min-h-0 flex-1 overflow-auto overscroll-contain p-5 [scrollbar-gutter:stable]">
                 <div className="mx-auto grid max-w-3xl gap-5">
                   <form className="grid gap-3" onSubmit={onSubmitNote}>
                     <div className="grid gap-2"><Label htmlFor="paper-note">阅读笔记</Label><Textarea id="paper-note" className="min-h-32" value={note} onChange={(event) => setNote(event.target.value)} placeholder="记录方法、实验、疑问或对比点…" /></div>
