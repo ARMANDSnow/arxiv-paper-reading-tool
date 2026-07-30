@@ -47,7 +47,7 @@ export function AuthPage() {
           <span className="mx-auto grid size-12 place-items-center rounded-xl bg-primary text-primary-foreground">
             <Brain className="size-6" />
           </span>
-          <CardTitle>PaperWiki</CardTitle>
+          <CardTitle>PaperMate</CardTitle>
           <CardDescription>
             {mode === "login" ? "登录后继续你的研究工作区。" : "创建一个独立的个人研究空间。"}
           </CardDescription>

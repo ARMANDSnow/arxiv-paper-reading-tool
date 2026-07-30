@@ -66,7 +66,7 @@ export function ChatPage() {
     <section className="grid h-[calc(100dvh-4rem)] min-h-[540px] min-w-0 overflow-hidden bg-card min-[1200px]:grid-cols-[minmax(0,1fr)_minmax(380px,430px)]">
       <div className="flex min-h-0 min-w-0 flex-col">
         <div className="flex min-h-12 items-center justify-between border-b px-3 min-[1200px]:hidden">
-          <div className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{selected?.title ?? "PaperWiki Chat"}</span></div>
+          <div className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{selected?.title ?? "PaperMate Chat"}</span></div>
           {latestThreadRun ? <Button size="sm" variant="outline" className="min-h-11" onClick={(event) => openRun(latestThreadRun.id, event.currentTarget)}><FlaskConical className="size-4" />Workflow</Button> : null}
         </div>
         {threadsQuery.isLoading || createThread.isPending ? <div className="m-auto inline-flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" />加载对话</div> : selected ? (

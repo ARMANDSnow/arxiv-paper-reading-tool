@@ -64,7 +64,7 @@ function BrandLink() {
         <Brain className="size-5" />
       </span>
       <span className="min-w-0">
-        <span className="block truncate text-sm font-semibold text-sidebar-foreground">PaperWiki</span>
+        <span className="block truncate text-sm font-semibold text-sidebar-foreground">PaperMate</span>
         <span className="block truncate text-xs text-sidebar-foreground/60">开放研究工作台</span>
       </span>
     </Link>
@@ -196,7 +196,7 @@ export function AppShell() {
         ? { title: "我的资料库", description: "收藏与研究资料" }
         : location.pathname.startsWith("/workspaces")
           ? { title: "Workspace", description: "\u521b\u5efa\u5bf9\u8bdd\u4e0a\u4e0b\u6587" }
-          : { title: "PaperWiki Chat", description: "\u4ece\u5bf9\u8bdd\u5f00\u59cb\u4f60\u7684\u7814\u7a76" }
+          : { title: "PaperMate Chat", description: "\u4ece\u5bf9\u8bdd\u5f00\u59cb\u4f60\u7684\u7814\u7a76" }
 
   const signOut = async () => {
     await logout()

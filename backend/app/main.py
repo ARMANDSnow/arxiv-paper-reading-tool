@@ -39,7 +39,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app() -> FastAPI:
-    application = FastAPI(title="PaperWiki API", version="0.3.0", lifespan=lifespan)
+    application = FastAPI(title="PaperMate API", version="0.3.0", lifespan=lifespan)
     application.state.session_store = MemorySessionStore(get_settings().session_ttl_seconds)
     application.add_middleware(
         CORSMiddleware,

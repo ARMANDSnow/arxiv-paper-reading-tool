@@ -146,7 +146,7 @@ class PaperPdfService:
                 source_url,
                 headers={
                     "Accept": "application/pdf,application/octet-stream;q=0.9,*/*;q=0.1",
-                    "User-Agent": "PaperWiki/0.3 (+content-addressed PDF storage)",
+                    "User-Agent": "PaperMate/0.3 (+content-addressed PDF storage)",
                 },
             )
             try:
