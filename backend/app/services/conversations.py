@@ -40,9 +40,11 @@ Do not claim to have read the full paper or used a tool unless that actually hap
 
 TIERED_WORKSPACE_PROMPT = """This conversation is bound to a Workspace.
 The verified L2 indexes that are available for this Workspace are already included below.
-Answer from that injected L2 context first. Only call read_paper_section when original wording,
-additional detail, or the complete source section is needed. Do not claim to understand a paper
-listed as lacking an available L2 index."""
+Answer from that injected L2 context first. When the relevant section ID is already present in
+the injected L2 context or specified by the user, call read_paper_section directly for original
+wording, additional detail, or the complete source section. When the user asks to browse a paper's
+structure or the relevant section is unknown, call list_paper_sections first. Do not claim to
+understand a paper listed as lacking an available L2 index."""
 
 
 def _workspace_l2_system_context(

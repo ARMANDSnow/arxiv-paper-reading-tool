@@ -40,6 +40,10 @@ class WorkspacePaperSectionReadInput(AgentToolInput):
     section_id: str = Field(min_length=1, max_length=160)
 
 
+class WorkspacePaperReadInput(AgentToolInput):
+    paper_id: int = Field(ge=1)
+
+
 class WorkspaceIndexReadInput(AgentToolInput):
     query: str = Field(default="", max_length=500)
     offset: int = Field(default=0, ge=0)

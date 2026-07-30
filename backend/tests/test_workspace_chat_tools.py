@@ -57,7 +57,7 @@ def _tool_call(call_id: str) -> dict[str, Any]:
     }
 
 
-def test_workspace_chat_injects_l2_and_exposes_only_l3_and_local_search() -> None:
+def test_workspace_chat_injects_l2_and_exposes_l3_navigation_and_local_search() -> None:
     registry = build_agent_tool_registry(
         AgentToolContext(
             session_id="workspace-chat-test",
@@ -72,7 +72,11 @@ def test_workspace_chat_injects_l2_and_exposes_only_l3_and_local_search() -> Non
         for schema in registry.schemas()
     }
 
-    assert tool_names == {"read_paper_section", "search_papers_from_local"}
+    assert tool_names == {
+        "list_paper_sections",
+        "read_paper_section",
+        "search_papers_from_local",
+    }
 
 
 def test_workspace_l3_validation_returns_actionable_field_errors() -> None:

@@ -9,6 +9,7 @@ from .registry import (
     ArxivSearchInput,
     PaperReadInput,
     PaperSectionReadInput,
+    WorkspacePaperReadInput,
     WorkspacePaperSectionReadInput,
     LocalPaperSearchInput,
     SkillLoadInput,
@@ -17,6 +18,7 @@ from .paper import (
     _read_abstract,
     _read_paper_index,
     _list_paper_sections,
+    _list_workspace_paper_sections,
     _read_paper_section,
     _read_workspace_paper_section,
 )
@@ -40,6 +42,16 @@ def build_agent_tool_registry(
                 "The server ranks only candidates with completed global L1 overviews.",
                 LocalPaperSearchInput,
                 _search_papers_from_local,
+            )
+        )
+        definitions.append(
+            AgentToolDefinition(
+                "list_paper_sections",
+                "L3 navigation: List section IDs for a Workspace paper. "
+                "Use this only when the relevant section is not already identified "
+                "by the injected L2 context or the user.",
+                WorkspacePaperReadInput,
+                _list_workspace_paper_sections,
             )
         )
         definitions.append(
