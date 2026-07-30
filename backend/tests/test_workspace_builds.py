@@ -14,6 +14,7 @@ from backend.app.repositories.workspace_builds import (
     get_workspace_build_job,
 )
 from backend.app.repositories.workspaces import create_workspace
+from backend.app.services.context.indexes import get_current_workspace_context_index
 from backend.app.services.workspace.builds import WorkspaceBuildExecutor
 
 
@@ -63,6 +64,18 @@ def test_workspace_build_module_imports_without_services_repositories() -> None:
     module = importlib.import_module("backend.app.services.workspace.builds")
 
     assert module.WorkspaceBuildExecutor.__module__ == module.__name__
+
+
+def test_workspace_build_worker_count_is_configurable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WORKSPACE_BUILD_MAX_WORKERS", "6")
+    get_settings.cache_clear()
+    try:
+        assert WorkspaceBuildExecutor().max_workers == 6
+        assert WorkspaceBuildExecutor(max_workers=20).max_workers == 8
+    finally:
+        get_settings.cache_clear()
 
 
 def test_executor_persists_real_exception_and_traceback(
@@ -117,10 +130,17 @@ def test_executor_completes_workspace_job_without_runtime_relative_imports(
 
     with connect(workspace_build_database) as conn:
         persisted = get_workspace_build_job(conn, str(job["id"]), 1)
+        workspace_id = str(
+            conn.execute(
+                "SELECT id FROM workspaces WHERE owner_user_id = 1"
+            ).fetchone()["id"]
+        )
+        workspace_index = get_current_workspace_context_index(conn, workspace_id, 1)
 
     assert persisted is not None
     assert persisted["status"] == "completed"
     assert persisted["phase"] == "completed"
+    assert workspace_index["status"] == "completed"
 
 
 def test_enqueued_custom_header_spec_is_normalized_and_isolated_from_default(

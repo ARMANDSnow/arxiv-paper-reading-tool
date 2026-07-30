@@ -11,13 +11,22 @@ from .registry import (
     ArxivSearchInput,
     PaperReadInput,
     PaperSectionReadInput,
-    WorkspaceIndexReadInput,
+    WorkspacePaperReadInput,
+    WorkspacePaperSectionReadInput,
+    LocalPaperSearchInput,
     SkillLoadInput,
 )
-from .workspace import _read_workspace_index
-from .paper import _read_abstract, _read_paper_index, _list_paper_sections, _read_paper_section
+from .paper import (
+    _read_abstract,
+    _read_paper_index,
+    _list_paper_sections,
+    _list_workspace_paper_sections,
+    _read_paper_section,
+    _read_workspace_paper_section,
+)
 from .current_paper import _get_current_paper_overview, _read_current_paper_section
 from .arxiv import _arxiv_search
+from .local_search import _search_papers_from_local
 from .skills import _load_skill
 
 
@@ -51,12 +60,36 @@ def build_agent_tool_registry(
     if context.workspace_id is not None:
         definitions.append(
             AgentToolDefinition(
-                "read_workspace_index",
-                "L1: Read the verified Workspace Context Index. Use this before selecting a Workspace paper for detailed questions.",
-                WorkspaceIndexReadInput,
-                _read_workspace_index,
+                "search_papers_from_local",
+                "Search local papers that are not already in this Workspace. "
+                "The server ranks only candidates with completed global L1 overviews.",
+                LocalPaperSearchInput,
+                _search_papers_from_local,
             )
         )
+        definitions.append(
+            AgentToolDefinition(
+                "list_paper_sections",
+                "L3 navigation: List section IDs and titles for a Workspace paper. "
+                "Use this only when the relevant section is not already identified "
+                "by the injected L2 context or the user.",
+                WorkspacePaperReadInput,
+                _list_workspace_paper_sections,
+            )
+        )
+        definitions.append(
+            AgentToolDefinition(
+                "read_paper_section",
+                "L3: Read one complete original Markdown section for a Workspace paper. "
+                "The verified Workspace L2 context is already present in the system context; "
+                "use this only to verify, expand, or display original text.",
+                WorkspacePaperSectionReadInput,
+                _read_workspace_paper_section,
+            )
+        )
+        for definition in definitions:
+            registry.register(definition)
+        return registry
     if profile == "deep_research":
         definitions.append(
             AgentToolDefinition(
@@ -66,7 +99,7 @@ def build_agent_tool_registry(
                 _arxiv_search,
             )
         )
-    if context.workspace_id is not None or profile == "deep_research":
+    if profile == "deep_research":
         definitions.extend(
             [
                 AgentToolDefinition(
@@ -83,7 +116,7 @@ def build_agent_tool_registry(
                 ),
                 AgentToolDefinition(
                     "list_paper_sections",
-                    "After L2, list only explicit section IDs for a parsed paper. This tool never returns section text.",
+                    "After L2, list section IDs and titles for a parsed paper. This tool never returns section text.",
                     PaperReadInput,
                     _list_paper_sections,
                 ),

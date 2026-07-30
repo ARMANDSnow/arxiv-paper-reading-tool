@@ -390,18 +390,17 @@ def test_paper_tool_chain_reads_only_the_bound_paper_without_indexes(
             "get_current_paper_overview",
             "read_current_paper_section",
         ]
-        assert registry.invoke("read_paper_index", {"paper_ref": paper_ref}) == {
-            "error": "unknown_tool"
-        }
-        assert registry.invoke("get_current_paper_overview", {"paper_id": paper_id}) == {
-            "error": "tool_input_invalid"
-        }
+        unavailable = registry.invoke("read_paper_index", {"paper_ref": paper_ref})
+        assert unavailable["error"] == "unknown_tool"
+        invalid = registry.invoke("get_current_paper_overview", {"paper_id": paper_id})
+        assert invalid["error"] == "tool_input_invalid"
 
         overview = registry.invoke("get_current_paper_overview", {})
         assert overview["paper_ref"] == paper_ref
         assert overview["title"] == "Paper Chat Context"
         assert overview["abstract"]
         assert overview["sections"]
+        assert overview["sections"][0]["title"] == "Paper Chat Context"
 
         section_id = overview["sections"][0]["section_id"]
         section = registry.invoke(
@@ -411,10 +410,11 @@ def test_paper_tool_chain_reads_only_the_bound_paper_without_indexes(
         assert section["paper_ref"] == paper_ref
         assert section["content"].startswith("# Paper Chat Context")
         assert section["source_hash"] == overview["source_hash"]
-        assert registry.invoke(
+        missing = registry.invoke(
             "read_current_paper_section",
             {"section_id": "missing-section"},
-        ) == {"error": "section_not_found"}
+        )
+        assert missing["error"] == "section_not_found"
     finally:
         get_settings.cache_clear()
 
@@ -468,9 +468,8 @@ def test_current_paper_tools_fail_closed_for_unready_or_inaccessible_paper(
                 (paper_id,),
             )
             conn.commit()
-        assert registry.invoke("get_current_paper_overview", {}) == {
-            "error": "paper_document_not_ready"
-        }
+        unready = registry.invoke("get_current_paper_overview", {})
+        assert unready["error"] == "paper_document_not_ready"
 
         with connect() as conn:
             conn.execute(
@@ -492,9 +491,8 @@ def test_current_paper_tools_fail_closed_for_unready_or_inaccessible_paper(
             AgentToolContext(session_id="other-user", user_id=2, paper_id=paper_id),
             profile="normal",
         )
-        assert inaccessible.invoke("get_current_paper_overview", {}) == {
-            "error": "paper_not_found"
-        }
+        denied = inaccessible.invoke("get_current_paper_overview", {})
+        assert denied["error"] == "paper_not_found"
     finally:
         get_settings.cache_clear()
 

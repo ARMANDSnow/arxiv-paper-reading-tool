@@ -118,7 +118,7 @@ def arxiv_eprint_returns_pdf(source_id: str) -> bool:
         _arxiv_eprint_url(normalized),
         headers={
             "Accept": "application/e-print,application/gzip,application/x-tar,*/*;q=0.1",
-            "User-Agent": "PaperWiki/0.4 (+arXiv source resolver)",
+            "User-Agent": "PaperMate/0.4 (+arXiv source resolver)",
         },
     )
     try:
@@ -216,7 +216,7 @@ def download_arxiv_source(source_id: str) -> bytes:
         _arxiv_eprint_url(normalized),
         headers={
             "Accept": "application/e-print,application/gzip,application/x-tar,*/*;q=0.1",
-            "User-Agent": "PaperWiki/0.4 (+arXiv source resolver)",
+            "User-Agent": "PaperMate/0.4 (+arXiv source resolver)",
         },
     )
     try:
@@ -249,7 +249,7 @@ def download_arxiv_html(url: str) -> str:
         url,
         headers={
             "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-            "User-Agent": "PaperWiki/0.4 (+arXiv HTML resolver)",
+            "User-Agent": "PaperMate/0.4 (+arXiv HTML resolver)",
         },
     )
     try:

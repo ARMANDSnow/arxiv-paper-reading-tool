@@ -11,6 +11,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { PreparationBadge } from "@/components/common/status-badge"
+import { SectionStructureDetails } from "@/components/papers/section-structure-details"
 import { formatPublishedAt } from "@/lib/date-time"
 import { cn } from "@/lib/utils"
 import type { Paper } from "@/types"
@@ -67,6 +68,9 @@ export function PaperTable({ papers, onFavorite, favoriteBusy = false, detailHre
                 <div className="flex flex-wrap gap-1">
                   <PreparationBadge status={paper.preparation.status} />
                   {existingPaperIds?.has(paper.id) ? <Badge variant="outline">已加入项目</Badge> : null}
+                </div>
+                <div className="mt-1">
+                  <SectionStructureDetails structure={paper.section_structure} />
                 </div>
               </TableCell>
               <TableCell className="text-muted-foreground">{formatPublishedAt(paper.published_at, paper.source)}</TableCell>

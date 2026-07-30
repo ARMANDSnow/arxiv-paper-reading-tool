@@ -16,6 +16,8 @@ from .registry import (
     AgentToolContext,
     PaperReadInput,
     PaperSectionReadInput,
+    WorkspacePaperReadInput,
+    WorkspacePaperSectionReadInput,
 )
 
 
@@ -104,6 +106,27 @@ def _paper_in_context_scope(context: AgentToolContext, paper_id: int) -> bool:
         )
 
 
+def _workspace_scope_error(paper_id: int) -> dict[str, Any]:
+    return {
+        "error": "paper_not_in_context_scope",
+        "paper_id": paper_id,
+        "details": [
+            {
+                "path": "paper_id",
+                "message": (
+                    "This paper is not in the current Workspace. Stop further paper "
+                    "searches and section reads for it."
+                ),
+                "type": "business_rule",
+            }
+        ],
+        "guidance": (
+            "Tell the user: 该论文不在当前 Workspace；请先加入该 Workspace，"
+            "并重新构建三级索引，然后再查询。"
+        ),
+    }
+
+
 def _read_abstract(context: AgentToolContext, payload: PaperReadInput) -> dict[str, Any]:
     paper = _resolve_paper(context, payload.paper_ref, persist_arxiv=False)
     if isinstance(paper, PaperCandidate):
@@ -167,7 +190,13 @@ def _list_paper_sections(context: AgentToolContext, payload: PaperReadInput) -> 
         "paper_ref": f"paper:{paper_id}",
         "requested_ref": payload.paper_ref,
         "title": paper.title,
-        "sections": [{"section_id": str(section["section_id"])} for section in sections],
+        "sections": [
+            {
+                "section_id": str(section["section_id"]),
+                "title": str(section["title"]),
+            }
+            for section in sections
+        ],
         "source_hash": current_index["source_hash"],
     }
 
@@ -204,6 +233,91 @@ def _read_paper_section(context: AgentToolContext, payload: PaperSectionReadInpu
         "requested_ref": payload.paper_ref,
         "title": paper.title,
         "section_id": str(section["section_id"]),
+        "section_title": str(section["title"]),
         "content": str(section["content"]),
+        "source_hash": current_index["source_hash"],
+    }
+
+
+def _read_workspace_paper_section(
+    context: AgentToolContext,
+    payload: WorkspacePaperSectionReadInput,
+) -> dict[str, Any]:
+    if context.workspace_id is None:
+        raise ValueError("workspace_required")
+    paper_id = int(payload.paper_id)
+    with connect() as conn:
+        if not workspace_contains_accessible_paper(
+            conn,
+            context.workspace_id,
+            context.user_id,
+            paper_id,
+        ):
+            return _workspace_scope_error(paper_id)
+        current_index = read_paper_context_index(
+            conn,
+            context.workspace_id,
+            paper_id,
+            context.user_id,
+        )
+        if current_index.get("status") != "completed":
+            raise ValueError("paper_index_not_ready")
+        section = get_paper_section(conn, paper_id, payload.section_id)
+        paper = get_paper_record(conn, paper_id)
+    if section is None:
+        raise ValueError("section_not_found")
+    if paper is None:
+        raise ValueError("paper_not_found")
+    return {
+        "paper_id": paper_id,
+        "paper_ref": f"paper:{paper_id}",
+        "title": paper.title,
+        "section_id": str(section["section_id"]),
+        "section_title": str(section["title"]),
+        "content": str(section["content"]),
+        "source_hash": current_index["source_hash"],
+    }
+
+
+def _list_workspace_paper_sections(
+    context: AgentToolContext,
+    payload: WorkspacePaperReadInput,
+) -> dict[str, Any]:
+    if context.workspace_id is None:
+        raise ValueError("workspace_required")
+    paper_id = int(payload.paper_id)
+    with connect() as conn:
+        if not workspace_contains_accessible_paper(
+            conn,
+            context.workspace_id,
+            context.user_id,
+            paper_id,
+        ):
+            return _workspace_scope_error(paper_id)
+        current_index = read_paper_context_index(
+            conn,
+            context.workspace_id,
+            paper_id,
+            context.user_id,
+        )
+        if current_index.get("status") != "completed":
+            raise ValueError("paper_index_not_ready")
+        sections = list_paper_sections(conn, paper_id)
+        paper = get_paper_record(conn, paper_id)
+    if not sections:
+        raise ValueError("paper_content_unavailable")
+    if paper is None:
+        raise ValueError("paper_not_found")
+    return {
+        "paper_id": paper_id,
+        "paper_ref": f"paper:{paper_id}",
+        "title": paper.title,
+        "sections": [
+            {
+                "section_id": str(section["section_id"]),
+                "title": str(section["title"]),
+            }
+            for section in sections
+        ],
         "source_hash": current_index["source_hash"],
     }

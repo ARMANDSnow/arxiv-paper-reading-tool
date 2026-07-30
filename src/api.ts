@@ -1,6 +1,6 @@
 import type {
   ChatMessageRepository, ChatThread, FolderRecommendation,
-  GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperContextIndex, PaperProcessingEnqueueResult, PaperSection,
+  GraphData, HistoryItem, IngestResult, LibraryFolder, LibraryItem, Note, Paper, PaperContextIndex, PaperL1Overview, PaperProcessingEnqueueResult, PaperSection,
   PaperDocument, PaperSummary, QaResponse,
   ResearchProject, ResearchProjectBacklink, ResearchProjectBatchAddResult,
   ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem,
@@ -156,6 +156,16 @@ export async function fetchPaperDetail(id: number): Promise<Paper> {
   return request<Paper>(`/api/papers/${id}`);
 }
 
+export async function fetchPaperL1Overview(id: number): Promise<PaperL1Overview> {
+  return request<PaperL1Overview>(`/api/papers/${id}/l1-overview`)
+}
+
+export async function buildPaperL1Overview(id: number): Promise<PaperL1Overview> {
+  return request<PaperL1Overview>(`/api/papers/${id}/l1-overview/build`, {
+    method: "POST",
+  })
+}
+
 export async function fetchPaperSections(id: number): Promise<PaperSection[]> {
   const data = await request<{ items: PaperSection[] }>(`/api/papers/${id}/sections`)
   return data.items
@@ -236,6 +246,25 @@ export async function buildWorkspaceContextIndex(
     method: "POST",
     body: JSON.stringify(payload),
   })
+}
+
+export type WorkspaceAddPaperResult = {
+  workspace_id: string
+  paper_id: number
+  membership_status: "added" | "already_present" | "moved"
+}
+
+export async function addPaperToWorkspace(
+  workspaceId: string,
+  paperId: number,
+): Promise<WorkspaceAddPaperResult> {
+  return request<WorkspaceAddPaperResult>(
+    `/api/workspaces/${workspaceId}/papers/add`,
+    {
+      method: "POST",
+      body: JSON.stringify({ paper_id: paperId }),
+    },
+  )
 }
 
 export async function fetchLatestWorkspaceBuildJob(workspaceId: string): Promise<WorkspaceBuildJob> {

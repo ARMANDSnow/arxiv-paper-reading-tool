@@ -9,6 +9,7 @@ import {
   fetchLibraryFolders,
   fetchLibraryItems,
   fetchPaperDetail,
+  fetchPaperL1Overview,
   fetchPaperContextIndex,
   fetchPaperSection,
   fetchPaperSections,
@@ -50,6 +51,7 @@ import {
   fetchWorkspacePaperContextIndex,
   fetchLatestWorkspaceBuildJob,
   buildWorkspaceContextIndex,
+  buildPaperL1Overview,
   buildPaperContextIndex,
   createWorkspace,
   updateWorkspace,
@@ -81,6 +83,7 @@ export const queryKeys = {
   stats: ["stats"] as const,
   papers: (filters: PaperFilters = {}) => ["papers", filters] as const,
   paper: (id: number) => ["paper", id] as const,
+  paperL1Overview: (id: number) => ["paper-l1-overview", id] as const,
   paperContextIndex: (id: number) => ["paper-context-index", id] as const,
   paperSection: (paperId: number, sectionId: string) =>
     ["paper-section", paperId, sectionId] as const,
@@ -373,6 +376,30 @@ export function usePaperQuery(id: number) {
     refetchInterval: (query) => {
       const status = query.state.data?.preparation.status
       return status && ["queued", "download", "parse", "index", "retry_wait"].includes(status) ? 2_000 : false
+    },
+  })
+}
+
+export function usePaperL1OverviewQuery(id: number, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.paperL1Overview(id),
+    queryFn: () => fetchPaperL1Overview(id),
+    enabled: enabled && Number.isFinite(id) && id > 0,
+    refetchInterval: (query) =>
+      ["queued", "running"].includes(query.state.data?.status ?? "")
+        ? 2_000
+        : false,
+  })
+}
+
+export function useBuildPaperL1OverviewMutation(id: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => buildPaperL1Overview(id),
+    onSuccess: (overview) => {
+      queryClient.setQueryData(queryKeys.paperL1Overview(id), overview)
+      void queryClient.invalidateQueries({ queryKey: queryKeys.paper(id) })
+      void queryClient.invalidateQueries({ queryKey: ["papers"] })
     },
   })
 }

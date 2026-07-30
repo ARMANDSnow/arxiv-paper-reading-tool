@@ -158,3 +158,66 @@ def test_batch_api_returns_added_existing_and_failed_ids(api_client: TestClient)
     )
     assert backlinks.status_code == 200
     assert backlinks.json()["items"][0]["project_id"] == project_id
+
+
+def test_workspace_can_add_a_paper_without_automatically_building(api_client: TestClient) -> None:
+    project_response = api_client.post(
+        "/api/research/projects",
+        json={"title": "Workspace add-and-build project"},
+    )
+    assert project_response.status_code == 201
+    project_id = project_response.json()["id"]
+    workspace_response = api_client.post(
+        "/api/workspaces",
+        json={
+            "title": "Workspace add-and-build",
+            "description": "",
+            "project_id": project_id,
+        },
+    )
+    assert workspace_response.status_code == 201
+    workspace_id = workspace_response.json()["id"]
+    paper_id = int(api_client.get("/api/papers?limit=1").json()["items"][0]["id"])
+
+    response = api_client.post(
+        f"/api/workspaces/{workspace_id}/papers/add",
+        json={"paper_id": paper_id},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["workspace_id"] == workspace_id
+    assert response.json()["paper_id"] == paper_id
+    assert response.json()["membership_status"] == "added"
+    items = api_client.get(f"/api/research/projects/{project_id}/items").json()["items"]
+    assert [item["paper_id"] for item in items] == [paper_id]
+    latest_job = api_client.get(
+        f"/api/workspaces/{workspace_id}/build-jobs/latest",
+    )
+    assert latest_job.status_code == 200
+    assert latest_job.json()["status"] == "not_ready"
+
+
+def test_paper_list_reports_page_fallback_section_structure(api_client: TestClient) -> None:
+    paper_id = int(api_client.get("/api/papers?limit=1").json()["items"][0]["id"])
+    with connect() as conn:
+        conn.execute("DELETE FROM paper_sections WHERE paper_id = ?", (paper_id,))
+        conn.executemany(
+            """
+            INSERT INTO paper_sections(paper_id, section_id, content, title)
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                (paper_id, "u1", "Page one text.", "Page 1"),
+                (paper_id, "u2", "Page two text.", "Page 2"),
+            ],
+        )
+        conn.commit()
+
+    papers = api_client.get("/api/papers?limit=80")
+    assert papers.status_code == 200
+    paper = next(item for item in papers.json()["items"] if item["id"] == paper_id)
+    assert paper["section_structure"] == {
+        "status": "page_fallback",
+        "section_count": 2,
+        "page_section_count": 2,
+    }

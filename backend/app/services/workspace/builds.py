@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 
 class WorkspaceBuildExecutor:
-    """Durable, bounded-concurrency Workspace L1/L2 builder supervisor."""
+    """Durable, bounded-concurrency Workspace-specific L2 builder supervisor."""
 
     def __init__(
         self,
@@ -58,14 +58,20 @@ class WorkspaceBuildExecutor:
         lease_seconds: int = 120,
         heartbeat_seconds: int = 15,
         poll_seconds: float = 1.0,
-        max_workers: int = 2,
+        max_workers: int | None = None,
     ) -> None:
-        self.database_path: Path = get_settings().database_path
+        settings = get_settings()
+        self.database_path: Path = settings.database_path
         self.worker_id = f"workspace-build-{uuid.uuid4()}"
         self.lease_seconds = lease_seconds
         self.heartbeat_seconds = heartbeat_seconds
         self.poll_seconds = poll_seconds
-        self.max_workers = max(1, min(max_workers, 4))
+        worker_limit = (
+            settings.workspace_build_max_workers
+            if max_workers is None
+            else max_workers
+        )
+        self.max_workers = max(1, min(worker_limit, 8))
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -234,9 +240,6 @@ class WorkspaceBuildExecutor:
             ).fetchone()
             if remaining is not None and int(remaining[0]) > 0:
                 raise RuntimeError("workspace_build_tasks_not_terminal")
-            update_workspace_build_phase(
-                conn, job_id=job_id, worker_id=self.worker_id, lease_generation=generation, phase="render"
-            )
             terminal_failures = conn.execute(
                 "SELECT paper_id, error FROM workspace_paper_index_tasks WHERE job_id = ? AND status = 'failed'",
                 (job_id,),
@@ -245,13 +248,19 @@ class WorkspaceBuildExecutor:
                 f"paper:{int(row['paper_id'])} {str(row['error'] or 'paper_index_failed')}"
                 for row in terminal_failures
             ]
+            update_workspace_build_phase(
+                conn,
+                job_id=job_id,
+                worker_id=self.worker_id,
+                lease_generation=generation,
+                phase="render",
+            )
             render_workspace_context_index_from_completed(
                 conn,
                 workspace_id=workspace_id,
                 user_id=user_id,
-                failures=sorted(set(failures)),
+                failures=failures,
             )
-
             finish_workspace_build_job(
                 conn,
                 job_id=job_id,

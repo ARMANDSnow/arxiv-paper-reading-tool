@@ -15,6 +15,7 @@ import {
 } from "@assistant-ui/react"
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown"
 import { useQueryClient } from "@tanstack/react-query"
+import { useNavigate } from "react-router"
 import {
   Check,
   ChevronLeft,
@@ -31,10 +32,22 @@ import {
 import { createContext, useContext, useMemo, useRef, useState } from "react"
 import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
-import { API_BASE, fetchChatMessages, updateChatThreadHead } from "@/api"
+import {
+  API_BASE,
+  addPaperToWorkspace,
+  fetchChatMessages,
+  updateChatThreadHead,
+} from "@/api"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { queryKeys, useUpdateChatThreadWorkspaceMutation, useWorkspacesQuery } from "@/lib/query-hooks"
+import {
+  queryKeys,
+  useBuildWorkspaceContextIndexMutation,
+  useLatestWorkspaceBuildJobQuery,
+  useUpdateChatThreadWorkspaceMutation,
+  useWorkspaceContextIndexQuery,
+  useWorkspacesQuery,
+} from "@/lib/query-hooks"
 import { cn } from "@/lib/utils"
 import type { ChatContentPart, ChatThread, ChatToolCallPart } from "@/types"
 
@@ -50,6 +63,7 @@ type ChatThreadProps = {
 
 type ChatScope = {
   threadId: string
+  workspaceId?: string | null
 }
 
 const ChatScopeContext = createContext<ChatScope | null>(null)
@@ -275,7 +289,67 @@ function ContextTrace() {
 }
 
 function ToolCallCard({ toolName, args, result, isError }: ToolCallMessagePartProps) {
+  const scope = useContext(ChatScopeContext)
+  const queryClient = useQueryClient()
+  const [addingPaperId, setAddingPaperId] = useState<number | null>(null)
+  const [addedPaperIds, setAddedPaperIds] = useState<Set<number>>(
+    () => new Set(),
+  )
   const level = contextLevel(toolName)
+  const resultRecord = result && typeof result === "object"
+    ? result as Record<string, unknown>
+    : null
+  const argsRecord = args && typeof args === "object"
+    ? args as Record<string, unknown>
+    : null
+  const paperId = typeof resultRecord?.paper_id === "number"
+    ? resultRecord.paper_id
+    : typeof argsRecord?.paper_id === "number"
+      ? argsRecord.paper_id
+      : null
+  const canAddToWorkspace = resultRecord?.error === "paper_not_in_context_scope"
+    && Boolean(scope?.workspaceId)
+    && paperId !== null
+  const localSearchItems = toolName === "search_papers_from_local"
+    && Boolean(scope?.workspaceId)
+    && Array.isArray(resultRecord?.items)
+    ? resultRecord.items.flatMap((item) => {
+      if (!item || typeof item !== "object") return []
+      const candidate = item as Record<string, unknown>
+      return typeof candidate.paper_id === "number" && typeof candidate.title === "string"
+        ? [{ paperId: candidate.paper_id, title: candidate.title }]
+        : []
+    })
+    : []
+
+  async function addToWorkspace(targetPaperId: number) {
+    if (!scope?.workspaceId) return
+    setAddingPaperId(targetPaperId)
+    try {
+      const response = await addPaperToWorkspace(
+        scope.workspaceId,
+        targetPaperId,
+      )
+      setAddedPaperIds((current) => new Set(current).add(response.paper_id))
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.workspaceContextIndex(scope.workspaceId),
+      })
+      toast.success(
+        response.membership_status === "already_present"
+          ? "该论文已在当前 Workspace"
+          : "论文已加入当前 Workspace，请在 Workspace 卡片重新构建索引",
+      )
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "加入 Workspace 失败",
+      )
+    } finally {
+      setAddingPaperId(null)
+    }
+  }
+
   return (
     <div className={`my-2 rounded-xl border px-3 py-2.5 ${isError ? "border-destructive/40 bg-destructive/5" : "bg-muted/45"}`}>
       <div className="flex items-center gap-2 text-xs">
@@ -289,6 +363,70 @@ function ToolCallCard({ toolName, args, result, isError }: ToolCallMessagePartPr
           <summary className="cursor-pointer select-none">查看参数</summary>
           <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-background/70 p-2">{JSON.stringify(args, null, 2)}</pre>
         </details>
+      ) : null}
+      {canAddToWorkspace ? (
+        <div className="mt-3 border-t pt-3">
+          <p className="mb-2 text-xs text-muted-foreground">
+            这篇论文不在当前 Workspace。可先加入多篇论文，再从 Workspace 卡片重新构建索引。
+          </p>
+          <Button
+            size="sm"
+            disabled={addingPaperId === paperId || addedPaperIds.has(paperId)}
+            onClick={() => void addToWorkspace(paperId)}
+          >
+            <RefreshCw
+              className={
+                addingPaperId === paperId
+                  ? "size-3.5 animate-spin"
+                  : "size-3.5"
+              }
+            />
+            {addingPaperId === paperId
+              ? "正在加入…"
+              : addedPaperIds.has(paperId)
+                ? "已加入"
+                : "加入 Workspace"}
+          </Button>
+        </div>
+      ) : null}
+      {localSearchItems.length ? (
+        <div className="mt-3 grid gap-2 border-t pt-3">
+          <p className="text-xs text-muted-foreground">
+            以下检索结果不在当前 Workspace，可直接加入：
+          </p>
+          {localSearchItems.map((item) => (
+            <div
+              key={item.paperId}
+              className="flex flex-wrap items-center justify-between gap-2 rounded border bg-background/60 p-2"
+            >
+              <span className="min-w-0 flex-1 text-xs font-medium">
+                {item.title}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={
+                  addingPaperId === item.paperId
+                  || addedPaperIds.has(item.paperId)
+                }
+                onClick={() => void addToWorkspace(item.paperId)}
+              >
+                <RefreshCw
+                  className={
+                    addingPaperId === item.paperId
+                      ? "size-3.5 animate-spin"
+                      : "size-3.5"
+                  }
+                />
+                {addingPaperId === item.paperId
+                  ? "正在加入…"
+                  : addedPaperIds.has(item.paperId)
+                    ? "已加入"
+                    : "加入 Workspace"}
+              </Button>
+            </div>
+          ))}
+        </div>
       ) : null}
     </div>
   )
@@ -408,12 +546,81 @@ function Composer({ placeholder, hero = false, workspaceSelectionEnabled, worksp
   )
 }
 
+function WorkspaceL2Notice({ workspaceId }: { workspaceId: string }) {
+  const navigate = useNavigate()
+  const indexQuery = useWorkspaceContextIndexQuery(workspaceId)
+  const buildJobQuery = useLatestWorkspaceBuildJobQuery(workspaceId)
+  const buildIndex = useBuildWorkspaceContextIndexMutation(workspaceId)
+  const paperIndexes = indexQuery.data?.paper_indexes ?? []
+  const missingCount = Math.max(
+    0,
+    (indexQuery.data?.paper_count ?? 0) -
+      paperIndexes.filter((item) => item.status === "completed").length,
+  )
+  const isBuilding = ["queued", "running", "retry_wait"].includes(
+    buildJobQuery.data?.status ?? "",
+  )
+  const savedHeaderSpec = buildJobQuery.data?.header_spec
+  const canReuseHeaderSpec = Boolean(savedHeaderSpec?.fields.length)
+
+  if (indexQuery.isPending || missingCount === 0) {
+    return null
+  }
+
+  const handleBuild = async () => {
+    if (!canReuseHeaderSpec) {
+      navigate("/workspaces")
+      return
+    }
+    try {
+      await buildIndex.mutateAsync({
+        header_mode: buildJobQuery.data?.header_mode ?? "default",
+        ...(buildJobQuery.data?.header_mode === "custom"
+          ? { header_fields: savedHeaderSpec?.fields }
+          : {}),
+      })
+      toast.success("\u5df2\u52a0\u5165 Workspace \u7d22\u5f15\u6784\u5efa\u961f\u5217\u3002")
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "\u63d0\u4ea4 Workspace \u7d22\u5f15\u6784\u5efa\u4efb\u52a1\u5931\u8d25",
+      )
+    }
+  }
+
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 border-b bg-amber-50/70 px-3 py-2 text-sm dark:bg-amber-950/20">
+      <p className="text-muted-foreground">
+        {"\u5f53\u524d Workspace \u6709 "}
+        <strong className="font-medium text-foreground">{missingCount}</strong>
+        {" \u7bc7\u8bba\u6587\u7f3a\u5c11\u53ef\u7528\u7684 L2 \u7d22\u5f15\uff1b\u4ecd\u53ef\u7ee7\u7eed\u5bf9\u8bdd\u3002"}
+      </p>
+      <Button
+        size="sm"
+        variant="outline"
+        className="min-h-9"
+        disabled={buildIndex.isPending || isBuilding}
+        onClick={() => void handleBuild()}
+      >
+        {buildIndex.isPending || isBuilding ? <RefreshCw className="size-3.5 animate-spin" /> : null}
+        {isBuilding
+          ? "\u6b63\u5728\u6784\u5efa\u7d22\u5f15"
+          : canReuseHeaderSpec
+            ? "\u6784\u5efa\u672a\u5b8c\u6210\u7d22\u5f15"
+            : "\u9009\u62e9\u6784\u5efa\u65b9\u5f0f"}
+      </Button>
+    </div>
+  )
+}
+
 function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspaceSelectionEnabled = false, viewportClassName, workspaceId, onWorkspaceChange }: Omit<ChatThreadProps, "thread"> & { workspaceId?: string | null; onWorkspaceChange: (workspaceId?: string) => void }) {
   const messageCount = useAuiState((state) => state.thread.messages.length)
 
   if (hero && messageCount === 0) {
     return (
       <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+        {workspaceId ? <WorkspaceL2Notice workspaceId={workspaceId} /> : null}
         <div className="m-auto grid w-full gap-7 px-4 py-12">
           <div className="mx-auto grid max-w-2xl gap-3 text-center">
             <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">{emptyTitle}</h1>
@@ -428,6 +635,7 @@ function ChatSurface({ emptyTitle, emptyDescription, placeholder, hero, workspac
 
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+      {workspaceId ? <WorkspaceL2Notice workspaceId={workspaceId} /> : null}
       <ThreadPrimitive.Viewport className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto py-3", viewportClassName)}>
         <ThreadPrimitive.Empty>
           <div className="m-auto grid max-w-sm gap-2 px-6 text-center">
@@ -483,7 +691,7 @@ export function ChatThread({ thread, emptyTitle, emptyDescription, placeholder, 
   const runtime = useLocalRuntime(adapter, { adapters: { history } })
 
   return (
-    <ChatScopeContext.Provider value={{ threadId: thread.id }}>
+    <ChatScopeContext.Provider value={{ threadId: thread.id, workspaceId }}>
       <AssistantRuntimeProvider runtime={runtime}>
         <ChatSurface
           emptyTitle={emptyTitle}

@@ -3,6 +3,7 @@ import { Link } from "react-router"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { PreparationBadge } from "@/components/common/status-badge"
+import { SectionStructureDetails } from "@/components/papers/section-structure-details"
 import { uniqueValues } from "@/lib/format"
 import { formatPublishedAt } from "@/lib/date-time"
 import { cn } from "@/lib/utils"
@@ -75,6 +76,8 @@ export function PaperCard({ paper, compact = false, onFavorite, favoriteBusy = f
             </Badge>
           ))}
         </div>
+
+        <SectionStructureDetails structure={paper.section_structure} />
       </div>
 
       <div className="flex items-start gap-2 lg:justify-end">

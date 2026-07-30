@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any
 
+from backend.app.services import conversations
 from backend.app.services.agent.runtime import AgentRuntimeLimits, run_agent
 from backend.app.services.agent.tools import AgentToolContext, build_agent_tool_registry
+from backend.app.services.agent.tools import paper as paper_tools
 
 
 class _ScriptedClient:
@@ -57,7 +61,7 @@ def _tool_call(call_id: str) -> dict[str, Any]:
     }
 
 
-def test_workspace_chat_does_not_expose_workspace_metadata_search() -> None:
+def test_workspace_chat_injects_l2_and_exposes_l3_navigation_and_local_search() -> None:
     registry = build_agent_tool_registry(
         AgentToolContext(
             session_id="workspace-chat-test",
@@ -72,13 +76,129 @@ def test_workspace_chat_does_not_expose_workspace_metadata_search() -> None:
         for schema in registry.schemas()
     }
 
-    assert "search_paper_from_workspace" not in tool_names
-    assert {
-        "read_workspace_index",
-        "read_paper_index",
+    assert tool_names == {
         "list_paper_sections",
         "read_paper_section",
-    } <= tool_names
+        "search_papers_from_local",
+    }
+
+
+def test_workspace_l3_validation_returns_actionable_field_errors() -> None:
+    registry = build_agent_tool_registry(
+        AgentToolContext(
+            session_id="workspace-chat-validation-test",
+            user_id=1,
+            workspace_id="workspace-test",
+        ),
+        profile="normal",
+    )
+
+    result = registry.invoke(
+        "read_paper_section",
+        {"paper_id": 0, "section_id": ""},
+    )
+
+    assert result["error"] == "tool_input_invalid"
+    assert result["details"] == [
+        {
+            "path": "paper_id",
+            "message": "Input should be greater than or equal to 1",
+            "type": "greater_than_equal",
+            "context": {"ge": 1},
+        },
+        {
+            "path": "section_id",
+            "message": "String should have at least 1 character",
+            "type": "string_too_short",
+            "context": {"min_length": 1},
+        },
+    ]
+
+
+def test_workspace_scope_error_tells_model_to_stop_and_gives_user_action(
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setattr(paper_tools, "connect", lambda: nullcontext(object()))
+    monkeypatch.setattr(
+        paper_tools,
+        "workspace_contains_accessible_paper",
+        lambda *_args: False,
+    )
+    registry = build_agent_tool_registry(
+        AgentToolContext(
+            session_id="workspace-chat-scope-test",
+            user_id=1,
+            workspace_id="workspace-test",
+        ),
+        profile="normal",
+    )
+
+    result = registry.invoke("list_paper_sections", {"paper_id": 50})
+
+    assert result == {
+        "error": "paper_not_in_context_scope",
+        "paper_id": 50,
+        "details": [
+            {
+                "path": "paper_id",
+                "message": (
+                    "This paper is not in the current Workspace. Stop further paper "
+                    "searches and section reads for it."
+                ),
+                "type": "business_rule",
+            }
+        ],
+        "guidance": (
+            "Tell the user: 该论文不在当前 Workspace；请先加入该 Workspace，"
+            "并重新构建三级索引，然后再查询。"
+        ),
+    }
+    assert "paper_not_in_context_scope" in conversations.TIERED_WORKSPACE_PROMPT
+    assert "请先加入该 Workspace，并重新构建三级索引，然后再查询。" in (
+        conversations.TIERED_WORKSPACE_PROMPT
+    )
+
+
+def test_workspace_scope_paper_section_listing_still_works(
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setattr(paper_tools, "connect", lambda: nullcontext(object()))
+    monkeypatch.setattr(
+        paper_tools,
+        "workspace_contains_accessible_paper",
+        lambda *_args: True,
+    )
+    monkeypatch.setattr(
+        paper_tools,
+        "read_paper_context_index",
+        lambda *_args: {"status": "completed", "source_hash": "source-hash"},
+    )
+    monkeypatch.setattr(
+        paper_tools,
+        "list_paper_sections",
+        lambda *_args: [{"section_id": "2", "title": "Method"}],
+    )
+    monkeypatch.setattr(
+        paper_tools,
+        "get_paper_record",
+        lambda *_args: SimpleNamespace(title="In-scope paper"),
+    )
+    registry = build_agent_tool_registry(
+        AgentToolContext(
+            session_id="workspace-chat-in-scope-test",
+            user_id=1,
+            workspace_id="workspace-test",
+        ),
+        profile="normal",
+    )
+
+    assert registry.invoke("list_paper_sections", {"paper_id": 94}) == {
+        "paper_id": 94,
+        "paper_ref": "paper:94",
+        "title": "In-scope paper",
+        "sections": [{"section_id": "2", "title": "Method"}],
+        "source_hash": "source-hash",
+    }
 
 
 def test_failed_tool_calls_do_not_consume_successful_repeat_signature() -> None:

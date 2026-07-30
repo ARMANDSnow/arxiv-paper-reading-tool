@@ -18,9 +18,12 @@ def replace_paper_sections(
     try:
         conn.execute("DELETE FROM paper_sections WHERE paper_id = ?", (paper_id,))
         conn.executemany(
-            "INSERT INTO paper_sections(paper_id, section_id, content) VALUES (?, ?, ?)",
+            """
+            INSERT INTO paper_sections(paper_id, section_id, title, content)
+            VALUES (?, ?, ?, ?)
+            """,
             (
-                (paper_id, section.section_id, section.content)
+                (paper_id, section.section_id, section.title, section.content)
                 for section in sections
                 if section.content.strip()
             ),
@@ -36,7 +39,7 @@ def replace_paper_sections(
 
 def list_paper_sections(conn: sqlite3.Connection, paper_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT paper_id, section_id, content FROM paper_sections "
+        "SELECT paper_id, section_id, title, content FROM paper_sections "
         "WHERE paper_id = ? ORDER BY rowid",
         (paper_id,),
     ).fetchall()
@@ -52,7 +55,7 @@ def get_paper_section(
     if not section_id:
         return None
     row = conn.execute(
-        "SELECT paper_id, section_id, content FROM paper_sections "
+        "SELECT paper_id, section_id, title, content FROM paper_sections "
         "WHERE paper_id = ? AND section_id = ?",
         (paper_id, section_id),
     ).fetchone()

@@ -30,7 +30,7 @@ export function ChatPage() {
   return (
     <section className="flex h-[calc(100dvh-4rem)] min-h-[540px] min-w-0 flex-col overflow-hidden bg-card">
       <div className="flex min-h-12 items-center border-b px-3 md:hidden">
-        <span className="truncate text-sm font-medium">{selected?.title ?? "PaperWiki Chat"}</span>
+        <span className="truncate text-sm font-medium">{selected?.title ?? "PaperMate Chat"}</span>
       </div>
       {threadsQuery.isLoading || createThread.isPending ? (
         <div className="m-auto inline-flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" />加载对话</div>

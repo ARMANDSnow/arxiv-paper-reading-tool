@@ -45,6 +45,10 @@ class Settings:
         self.paper_processing_timeout_seconds = max(
             30, int(os.getenv("PAPER_PROCESSING_TIMEOUT_SECONDS", "600"))
         )
+        self.workspace_build_max_workers = max(
+            1,
+            min(8, int(os.getenv("WORKSPACE_BUILD_MAX_WORKERS", "8"))),
+        )
         categories = os.getenv("ARXIV_DEFAULT_CATEGORIES", "cs.AI,cs.CL,cs.LG")
         self.default_categories = [item.strip() for item in categories.split(",") if item.strip()]
 

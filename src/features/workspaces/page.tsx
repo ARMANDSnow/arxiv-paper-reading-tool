@@ -32,6 +32,7 @@ import {
   useCreateWorkspaceMutation,
   useLatestWorkspaceBuildJobQuery,
   useLibraryFoldersQuery,
+  usePaperL1OverviewQuery,
   usePaperSectionQuery,
   useResearchProjectsQuery,
   useWorkspaceContextIndexQuery,
@@ -60,7 +61,6 @@ type ResolvedTopic = {
 }
 
 type ResolvedPaperDraft = {
-  overview?: string
   content: ResolvedTopic[]
 }
 
@@ -102,27 +102,11 @@ function parseResolvedDraft(rawMarkdown?: string): ResolvedPaperDraft | null {
         })
       : []
     return {
-      overview: typeof record.overview === "string" ? record.overview.trim() : undefined,
       content,
     }
   } catch {
     return null
   }
-}
-
-function overviewFor(index?: PaperContextIndex, draft?: ResolvedPaperDraft | null) {
-  if (draft?.overview) return shortenText(draft.overview)
-  const header = index?.header ?? {}
-  const problem = String(header.Problem ?? "").trim()
-  const method = String(header.Method ?? "").trim()
-  return shortenText(
-    [problem, method].filter((value) => value && value !== "Not stated").join(" "),
-  ) || "暂无概述"
-}
-
-function shortenText(value: string, limit = 360) {
-  const compact = value.replace(/\s+/g, " ").trim()
-  return compact.length <= limit ? compact : `${compact.slice(0, limit - 1).trimEnd()}…`
 }
 
 function countDraftEntries(draft?: ResolvedPaperDraft | null) {
@@ -228,14 +212,6 @@ function BuildProgress({
       : ["render", "completed"].includes(job.phase ?? "") || job.status === "completed"
         ? "done"
         : "idle"
-  const renderState: ProgressState =
-    job.phase === "render" && active
-      ? "active"
-      : job.status === "completed"
-        ? "done"
-        : job.status === "failed"
-          ? "failed"
-          : "idle"
   const headerFields = job.header_spec?.fields ?? []
   const specLabel = job.header_mode === "auto"
     ? specState === "active"
@@ -248,7 +224,10 @@ function BuildProgress({
       : "已确定 Workspace Header"
 
   return (
-    <details className="rounded-lg border bg-muted/30 p-3" open={active}>
+    <details
+      className="rounded-lg border bg-muted/30 p-3"
+      open={active || job.status === "completed"}
+    >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
         <span>最近一次索引构建</span>
         <span>{completedCount}/{tasks.length} 篇论文已完成</span>
@@ -276,14 +255,12 @@ function BuildProgress({
             <BuildTaskProgress key={task.id} workspaceId={workspaceId} task={task} job={job} />
           ))}
         </div>
-        <ProgressRow state={renderState}>
-          {renderState === "active"
-            ? "正在汇总 Workspace 一级索引"
-            : renderState === "done"
-              ? "已生成 Workspace 一级索引"
-              : renderState === "failed"
-                ? "汇总 Workspace 一级索引失败"
-                : "等待汇总 Workspace 一级索引"}
+        <ProgressRow state={job.status === "failed" ? "failed" : job.status === "completed" ? "done" : "idle"}>
+          {job.status === "failed"
+            ? "Workspace 论文索引构建失败"
+            : job.status === "completed"
+              ? "Workspace 论文索引已完成"
+              : "等待论文索引任务完成"}
         </ProgressRow>
       </div>
     </details>
@@ -301,11 +278,14 @@ function PaperIndexCard({
 }) {
   const [expanded, setExpanded] = useState(false)
   const l2Query = useWorkspacePaperContextIndexQuery(workspaceId, paper.paper_id)
+  const l1Query = usePaperL1OverviewQuery(paper.paper_id)
   const index = l2Query.data
   const draft = parseResolvedDraft(index?.raw_markdown)
   const { topicCount, quoteCount } = countDraftEntries(draft)
   const title = index?.header?.Title ?? paper.paper_title ?? "论文索引"
-  const detailOverview = draft?.overview || overviewFor(index, draft)
+  const l1Overview = l1Query.data?.status === "completed"
+    ? l1Query.data.overview?.trim()
+    : ""
 
   return (
     <article className="rounded-lg border bg-background p-3">
@@ -316,7 +296,7 @@ function PaperIndexCard({
             <h3 className="font-medium">{title}</h3>
           </div>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
-            {l2Query.isPending ? "正在读取论文索引…" : overviewFor(index, draft)}
+            {l1Query.isPending ? "正在读取论文概述…" : l1Overview || "全局 L1 概述暂不可用"}
           </p>
         </div>
         <span className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
@@ -350,17 +330,12 @@ function PaperIndexCard({
               <details className="group rounded border bg-muted/20 p-2">
                 <summary className="flex cursor-pointer list-none items-center gap-1 text-sm font-medium">
                   <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
-                  Overview
-                </summary>
-                <p className="mt-2 text-sm leading-6">{detailOverview}</p>
-              </details>
-              <details className="group rounded border bg-muted/20 p-2">
-                <summary className="flex cursor-pointer list-none items-center gap-1 text-sm font-medium">
-                  <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
                   Header
                 </summary>
                 <div className="mt-2 grid gap-1">
-                  {Object.entries(index.header ?? {}).map(([key, value]) => (
+                  {Object.entries(index.header ?? {})
+                    .filter(([key]) => key !== "Abstract")
+                    .map(([key, value]) => (
                     <details key={key} className="rounded bg-background px-2 py-1.5 text-xs">
                       <summary className="cursor-pointer select-none font-medium text-muted-foreground">
                         {key}
@@ -508,8 +483,11 @@ function WorkspaceIndexCard({
   const isRunning = buildJob?.status === "running" || buildJob?.status === "retry_wait"
   const isBuilding = isQueued || isRunning
   const buildFailed = buildJob?.status === "failed"
+  const completedPaperCount = index?.paper_indexes.filter(
+    (item) => item.status === "completed",
+  ).length ?? 0
 
-  let label = "L1 尚未构建"
+  let label = "尚未构建 Workspace 论文索引"
   if (indexQuery.isPending || buildJobQuery.isPending) {
     label = "正在检查索引状态"
   } else if (isQueued) {
@@ -519,12 +497,11 @@ function WorkspaceIndexCard({
   } else if (buildFailed) {
     label = "三级索引构建失败"
   } else if (index?.status === "stale") {
-    label = "L1 已过期，需要重建"
-  } else if (index?.status === "completed" && index.error) {
-    const completedCount = index.paper_indexes.filter((item) => item.status === "completed").length
-    label = `L1 已生成 · ${completedCount}/${index.paper_count} 篇论文索引可用`
-  } else if (index?.status === "completed") {
-    label = `L1 已就绪 · ${index.paper_count} 篇论文`
+    label = "Workspace 论文索引已过期，需要重建"
+  } else if (completedPaperCount > 0 && completedPaperCount < (index?.paper_count ?? 0)) {
+    label = `${completedPaperCount}/${index?.paper_count ?? 0} 篇 Workspace 论文索引可用`
+  } else if (completedPaperCount > 0) {
+    label = `Workspace 论文索引已就绪 · ${index?.paper_count ?? completedPaperCount} 篇论文`
   }
 
   async function handleBuildIndex() {
@@ -667,7 +644,7 @@ function WorkspaceIndexCard({
 
         {indexQuery.isError ? (
           <p className="text-xs text-destructive">
-            {indexQuery.error instanceof Error ? indexQuery.error.message : "无法读取 L1 索引状态"}
+            {indexQuery.error instanceof Error ? indexQuery.error.message : "无法读取 Workspace 论文索引状态"}
           </p>
         ) : null}
         {buildJobQuery.isError ? (
@@ -686,10 +663,10 @@ function WorkspaceIndexCard({
           </p>
         ) : null}
 
-        {index?.status === "completed" ? (
+        {index?.paper_indexes?.length ? (
           <details className="rounded-lg border bg-muted/20 p-3">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
-              <p className="text-sm font-medium">Workspace 一级索引</p>
+              <p className="text-sm font-medium">Workspace 论文索引</p>
               <span className="text-xs text-muted-foreground">
                 {index.paper_indexes.filter((paper) => paper.status === "completed").length}/{index.paper_count} 篇可用
               </span>
@@ -703,14 +680,6 @@ function WorkspaceIndexCard({
                   onOpenSection={setSectionTarget}
                 />
               ))}
-              {index.index_markdown ? (
-                <details className="text-xs text-muted-foreground">
-                  <summary className="cursor-pointer select-none">查看原始 L1 Workspace Context Index</summary>
-                  <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">
-                    {index.index_markdown}
-                  </pre>
-                </details>
-              ) : null}
             </div>
           </details>
         ) : null}
