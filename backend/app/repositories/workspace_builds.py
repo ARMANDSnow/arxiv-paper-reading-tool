@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import json
 from typing import Any
 from uuid import uuid4
 
@@ -11,6 +12,12 @@ from ..services.context.indexes import (
     workspace_scope_snapshot,
 )
 from ..services.context.specs import content_hash
+from ..services.context.specs import (
+    context_spec_from_header_spec,
+    default_context_spec,
+    finalize_workspace_header_spec,
+    header_spec_from_context_spec,
+)
 
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
@@ -27,10 +34,12 @@ def _job(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
 def _tasks(conn: sqlite3.Connection, job_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT id, job_id, workspace_id, paper_id, source_hash, status, attempt_count,
-               max_attempts, error, created_at, updated_at, completed_at
-        FROM workspace_paper_index_tasks
-        WHERE job_id = ? ORDER BY paper_id
+        SELECT t.id, t.job_id, t.workspace_id, t.paper_id, t.source_hash, t.status,
+               t.attempt_count, t.max_attempts, t.error, t.created_at, t.updated_at,
+               t.completed_at, p.title AS paper_title
+        FROM workspace_paper_index_tasks t
+        JOIN papers p ON p.id = t.paper_id
+        WHERE t.job_id = ? ORDER BY t.paper_id
         """,
         (job_id,),
     ).fetchall()
@@ -41,6 +50,11 @@ def serialize_workspace_build_job(conn: sqlite3.Connection, job_id: str) -> dict
     job = _job(conn, job_id)
     if job is None:
         return None
+    try:
+        header_spec = json.loads(str(job.get("header_spec_json") or "{}"))
+    except json.JSONDecodeError:
+        header_spec = {}
+    job["header_spec"] = header_spec if isinstance(header_spec, dict) else {}
     job["tasks"] = _tasks(conn, job_id)
     return job
 
@@ -75,12 +89,33 @@ def get_workspace_build_job(
 
 
 def enqueue_workspace_build_job(
-    conn: sqlite3.Connection, workspace_id: str, user_id: int
+    conn: sqlite3.Connection,
+    workspace_id: str,
+    user_id: int,
+    *,
+    header_mode: str = "default",
+    header_fields: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     workspace = workspace_context(conn, workspace_id, user_id)
-    spec = ensure_workspace_context_spec(conn, workspace_id, user_id)
+    if header_mode not in {"default", "auto", "custom"}:
+        raise ValueError("invalid_workspace_header_mode")
+    if header_mode == "custom":
+        header_spec = finalize_workspace_header_spec({"fields": header_fields or []})
+    elif header_mode == "default":
+        header_spec = header_spec_from_context_spec(
+            default_context_spec(
+                workspace_title=str(workspace["title"]),
+                workspace_description=str(workspace.get("description") or ""),
+            )
+        )
+    else:
+        header_spec = {"fields": []}
     scope = workspace_scope_snapshot(conn, workspace, user_id)
-    fingerprint = workspace_fingerprint(workspace_id, scope, content_hash(spec))
+    fingerprint = workspace_fingerprint(
+        workspace_id,
+        scope,
+        content_hash({"header_mode": header_mode, "header_spec": header_spec}),
+    )
     existing = conn.execute(
         """
         SELECT id FROM workspace_build_jobs
@@ -97,10 +132,18 @@ def enqueue_workspace_build_job(
     conn.execute(
         """
         INSERT INTO workspace_build_jobs(
-            id, workspace_id, requested_by_user_id, input_fingerprint, status, phase
-        ) VALUES (?, ?, ?, ?, 'queued', 'spec')
+            id, workspace_id, requested_by_user_id, input_fingerprint, status, phase,
+            header_mode, header_spec_json, header_spec_version
+        ) VALUES (?, ?, ?, ?, 'queued', 'spec', ?, ?, 1)
         """,
-        (job_id, workspace_id, user_id, fingerprint),
+        (
+            job_id,
+            workspace_id,
+            user_id,
+            fingerprint,
+            header_mode,
+            json.dumps(header_spec, ensure_ascii=False, separators=(",", ":")),
+        ),
     )
     for item in scope:
         conn.execute(
@@ -119,6 +162,28 @@ def enqueue_workspace_build_job(
         )
     conn.commit()
     return serialize_workspace_build_job(conn, job_id) or {}
+
+
+def save_workspace_build_header_spec(
+    conn: sqlite3.Connection,
+    *,
+    job_id: str,
+    worker_id: str,
+    lease_generation: int,
+    header_spec: dict[str, Any],
+) -> None:
+    assert_workspace_build_lease(
+        conn, job_id=job_id, worker_id=worker_id, lease_generation=lease_generation
+    )
+    conn.execute(
+        """
+        UPDATE workspace_build_jobs
+        SET header_spec_json = ?, header_spec_version = 1, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (json.dumps(header_spec, ensure_ascii=False, separators=(",", ":")), job_id),
+    )
+    conn.commit()
 
 
 def recover_expired_workspace_build_jobs(conn: sqlite3.Connection) -> int:

@@ -187,11 +187,13 @@ def get_workspace_paper_indexes(
 ) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT workspace_id, paper_id, spec_version, spec_hash, source_hash, content_hash,
-               status, error, created_at, updated_at
-        FROM workspace_paper_indexes
-        WHERE workspace_id = ?
-        ORDER BY paper_id
+        SELECT i.workspace_id, i.paper_id, i.spec_version, i.spec_hash, i.source_hash,
+               i.content_hash, i.status, i.error, i.created_at, i.updated_at,
+               p.title AS paper_title
+        FROM workspace_paper_indexes i
+        JOIN papers p ON p.id = i.paper_id
+        WHERE i.workspace_id = ?
+        ORDER BY i.paper_id
         """,
         (workspace_id,),
     ).fetchall()
@@ -377,6 +379,17 @@ def mark_workspace_context_index_stale(conn: sqlite3.Connection, workspace_id: s
         SET status = 'stale', updated_at = CURRENT_TIMESTAMP
         WHERE thread_id IN (SELECT id FROM chat_threads WHERE workspace_id = ?)
           AND status = 'completed'
+        """,
+        (workspace_id,),
+    )
+
+
+def mark_workspace_context_only_stale(conn: sqlite3.Connection, workspace_id: str) -> None:
+    conn.execute(
+        """
+        UPDATE workspace_context_indexes
+        SET status = 'stale', updated_at = CURRENT_TIMESTAMP
+        WHERE workspace_id = ? AND status = 'completed'
         """,
         (workspace_id,),
     )

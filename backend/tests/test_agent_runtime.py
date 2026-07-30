@@ -52,6 +52,14 @@ class EchoTools:
         return {"echo": arguments["value"]}
 
 
+def _tool_call(call_id: str, name: str, arguments: str) -> dict[str, Any]:
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
+
+
 def test_generic_agent_loop_appends_tool_observation_and_continues() -> None:
     client = FakeClient(
         [
@@ -93,12 +101,157 @@ def test_generic_agent_loop_appends_tool_observation_and_continues() -> None:
     assert client.calls[1]["messages"][-1]["role"] == "tool"
 
 
+def test_runtime_allows_retry_after_prerequisite_tool_errors() -> None:
+    class SectionTools:
+        def __init__(self) -> None:
+            self.workspace_loaded = False
+            self.paper_loaded = False
+            self.section_attempts = 0
+
+        def schemas(self) -> list[dict[str, Any]]:
+            return []
+
+        def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            if name == "read_workspace_index":
+                self.workspace_loaded = True
+                return {"status": "completed"}
+            if name == "read_paper_index":
+                assert self.workspace_loaded
+                self.paper_loaded = True
+                return {"status": "completed"}
+            assert name == "read_paper_section"
+            assert arguments == {"paper_ref": "paper:94", "section_id": "9.3"}
+            self.section_attempts += 1
+            if not self.workspace_loaded:
+                return {"error": "read_workspace_index_first"}
+            if not self.paper_loaded:
+                return {"error": "read_paper_index_first"}
+            return {"section_id": "9.3", "content": "Full section text."}
+
+    client = FakeClient(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call(
+                        "section-before-l1",
+                        "read_paper_section",
+                        '{"paper_ref":"paper:94","section_id":"9.3"}',
+                    )
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("l1", "read_workspace_index", "{}")],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call(
+                        "section-before-l2",
+                        "read_paper_section",
+                        '{"paper_ref":"paper:94","section_id":"9.3"}',
+                    )
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call("l2", "read_paper_index", '{"paper_ref":"paper:94"}')
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call(
+                        "section-ready",
+                        "read_paper_section",
+                        '{"paper_ref":"paper:94","section_id":"9.3"}',
+                    )
+                ],
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+    tools = SectionTools()
+    events = list(
+        run_agent(
+            client=client,
+            messages=[{"role": "user", "content": "Read section 9.3"}],
+            tools=tools,
+            limits=AgentRuntimeLimits(max_turns=6, max_seconds=10),
+        )
+    )
+
+    completed = [event.data["result"] for event in events if event.kind == "tool_completed"]
+    assert completed == [
+        {"error": "read_workspace_index_first"},
+        {"status": "completed"},
+        {"error": "read_paper_index_first"},
+        {"status": "completed"},
+        {"section_id": "9.3", "content": "Full section text."},
+    ]
+    assert tools.section_attempts == 3
+
+
+def test_runtime_still_blocks_a_third_successful_identical_call() -> None:
+    class CountingEchoTools(EchoTools):
+        def __init__(self) -> None:
+            self.invocations = 0
+
+        def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            self.invocations += 1
+            return super().invoke(name, arguments)
+
+    client = FakeClient(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("echo-1", "echo", '{"value":"same"}')],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("echo-2", "echo", '{"value":"same"}')],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("echo-3", "echo", '{"value":"same"}')],
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+    tools = CountingEchoTools()
+    events = list(
+        run_agent(
+            client=client,
+            messages=[{"role": "user", "content": "Echo"}],
+            tools=tools,
+            limits=AgentRuntimeLimits(max_turns=4, max_seconds=10),
+        )
+    )
+
+    completed = [event.data["result"] for event in events if event.kind == "tool_completed"]
+    assert completed == [
+        {"echo": "same"},
+        {"echo": "same"},
+        {"error": "repeated_tool_call"},
+    ]
+    assert tools.invocations == 2
+
+
 def test_deep_research_registry_exposes_only_minimal_tools_and_loads_skill() -> None:
     context = AgentToolContext(session_id="session-1", user_id=1)
     registry = build_agent_tool_registry(context, profile="deep_research")
     names = [item["function"]["name"] for item in registry.schemas()]
     assert names == [
-        "search_paper_from_workspace",
         "search_paper_from_arxiv",
         "read_paper_index",
         "read_abstract",
@@ -161,6 +314,9 @@ def test_workspace_tool_chain_reads_real_l1_l2_l3(
         )
         registry = build_agent_tool_registry(context, profile="normal")
         paper_ref = f"paper:{paper_id}"
+        assert "search_paper_from_workspace" not in [
+            item["function"]["name"] for item in registry.schemas()
+        ]
 
         assert registry.invoke("read_paper_index", {"paper_ref": paper_ref}) == {
             "error": "read_workspace_index_first"

@@ -4,7 +4,8 @@ import type {
   PaperDocument, PaperSummary, QaResponse,
   ResearchProject, ResearchProjectBacklink,
   ResearchProjectItem, ResearchProjectItemInput, ResearchReportLibraryItem,
-  Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceContextIndex,
+  Stats, Subscription, User, WikiSearchResult, Workspace, WorkspaceBuildJob, WorkspaceContextIndex,
+  WorkspaceHeaderField, WorkspaceHeaderMode,
 } from "./types";
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -153,6 +154,15 @@ export async function fetchPaperSections(id: number): Promise<PaperSection[]> {
   return data.items
 }
 
+export async function fetchPaperSection(
+  paperId: number,
+  sectionId: string,
+): Promise<PaperSection> {
+  return request<PaperSection>(
+    `/api/papers/${paperId}/sections/${encodeURIComponent(sectionId)}`,
+  )
+}
+
 export async function fetchPaperContextIndex(id: number): Promise<PaperContextIndex> {
   return request<PaperContextIndex>(`/api/papers/${id}/context-index`)
 }
@@ -199,8 +209,30 @@ export async function fetchWorkspaceContextIndex(workspaceId: string): Promise<W
   return request<WorkspaceContextIndex>(`/api/workspaces/${workspaceId}/context-index`)
 }
 
-export async function buildWorkspaceContextIndex(workspaceId: string): Promise<WorkspaceContextIndex> {
-  return request<WorkspaceContextIndex>(`/api/workspaces/${workspaceId}/context-index/build`, { method: "POST" })
+export async function fetchWorkspacePaperContextIndex(
+  workspaceId: string,
+  paperId: number,
+): Promise<PaperContextIndex> {
+  return request<PaperContextIndex>(
+    `/api/workspaces/${workspaceId}/papers/${paperId}/context-index`,
+  )
+}
+
+export async function buildWorkspaceContextIndex(
+  workspaceId: string,
+  payload: {
+    header_mode: WorkspaceHeaderMode;
+    header_fields?: WorkspaceHeaderField[];
+  } = { header_mode: "default" },
+): Promise<WorkspaceBuildJob> {
+  return request<WorkspaceBuildJob>(`/api/workspaces/${workspaceId}/context-index/build`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchLatestWorkspaceBuildJob(workspaceId: string): Promise<WorkspaceBuildJob> {
+  return request<WorkspaceBuildJob>(`/api/workspaces/${workspaceId}/build-jobs/latest`)
 }
 
 export async function updateWorkspace(workspaceId: string, payload: { title?: string; description?: string }): Promise<Workspace> {

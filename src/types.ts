@@ -116,6 +116,7 @@ export type PaperContextIndex = {
   source_hash?: string;
   status: "completed" | "stale" | "failed" | "not_ready";
   error?: string | null;
+  raw_markdown?: string;
   index_markdown?: string;
   header?: Record<string, string>;
   evidence?: PaperIndexEvidence[];
@@ -128,6 +129,7 @@ export type PaperContextIndex = {
 export type WorkspacePaperIndexStatus = {
   workspace_id: string;
   paper_id: number;
+  paper_title?: string;
   source_hash?: string | null;
   paper_index_content_hash?: string | null;
   status: "completed" | "stale" | "failed";
@@ -149,6 +151,63 @@ export type WorkspaceContextIndex = {
   paper_indexes: WorkspacePaperIndexStatus[];
   created_at?: string;
   updated_at?: string;
+};
+
+export type WorkspaceBuildJobStatus =
+  | "not_ready"
+  | "queued"
+  | "running"
+  | "retry_wait"
+  | "completed"
+  | "failed";
+
+export type WorkspaceBuildPhase =
+  | "spec"
+  | "paper_indexes"
+  | "render"
+  | "completed";
+
+export type WorkspaceHeaderMode = "default" | "auto" | "custom";
+
+export type WorkspaceHeaderField = {
+  key?: string;
+  label: string;
+  description: string;
+};
+
+export type WorkspacePaperIndexTask = {
+  id: string;
+  job_id: string;
+  workspace_id: string;
+  paper_id: number;
+  paper_title?: string;
+  source_hash?: string | null;
+  status: "queued" | "running" | "completed" | "failed";
+  attempt_count: number;
+  max_attempts: number;
+  error?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  completed_at?: string | null;
+};
+
+export type WorkspaceBuildJob = {
+  id?: string;
+  workspace_id: string;
+  status: WorkspaceBuildJobStatus;
+  phase?: WorkspaceBuildPhase;
+  header_mode?: WorkspaceHeaderMode;
+  header_spec?: { fields: WorkspaceHeaderField[] };
+  header_spec_version?: number;
+  attempt_count?: number;
+  max_attempts?: number;
+  error_code?: string | null;
+  error_message?: string | null;
+  tasks?: WorkspacePaperIndexTask[];
+  created_at?: string;
+  updated_at?: string;
+  started_at?: string | null;
+  completed_at?: string | null;
 };
 
 export type PaperSummary = {

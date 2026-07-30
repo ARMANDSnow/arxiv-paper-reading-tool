@@ -19,6 +19,7 @@ from .migrations import (
     V13_MIGRATION,
     V14_MIGRATION,
     V15_MIGRATION,
+    V16_MIGRATION,
     apply_migrations,
 )
 from .migrations.v10 import PAPER_PROCESSING_SCHEMA_SQL
@@ -26,7 +27,7 @@ from .migrations.v14 import create_fresh_task3_schema
 from .migrations.v15 import create_fresh_project_collection_schema
 
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 class IncompatibleSchemaError(RuntimeError):
@@ -215,6 +216,9 @@ def _assert_context_index_schema(conn: sqlite3.Connection) -> None:
         "input_fingerprint": ("TEXT", 1, 0),
         "status": ("TEXT", 1, 0),
         "phase": ("TEXT", 1, 0),
+        "header_mode": ("TEXT", 1, 0),
+        "header_spec_json": ("TEXT", 1, 0),
+        "header_spec_version": ("INTEGER", 1, 0),
         "attempt_count": ("INTEGER", 1, 0),
         "max_attempts": ("INTEGER", 1, 0),
         "next_attempt_at": ("TEXT", 1, 0),
@@ -464,7 +468,7 @@ def _assert_schema_compatible(conn: sqlite3.Connection) -> None:
 def init_schema(conn: sqlite3.Connection) -> None:
     tables = _schema_tables(conn)
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    if tables and version in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}:
+    if tables and version in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}:
         apply_migrations(
             conn,
             [
@@ -481,6 +485,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
                 V13_MIGRATION,
                 V14_MIGRATION,
                 V15_MIGRATION,
+                V16_MIGRATION,
             ],
             target_version=SCHEMA_VERSION,
         )
