@@ -48,7 +48,11 @@ Answer from that injected L2 context first. When the relevant section ID is alre
 the injected L2 context or specified by the user, call read_paper_section directly for original
 wording, additional detail, or the complete source section. When the user asks to browse a paper's
 structure or the relevant section is unknown, call list_paper_sections first. Do not claim to
-understand a paper listed as lacking an available L2 index."""
+understand a paper listed as lacking an available L2 index.
+
+If a Workspace paper tool returns paper_not_in_context_scope, that paper is outside the current
+Workspace. Do not retry it, search for it again, or call another paper/section tool for it. Give
+the user this actionable Chinese response: “该论文不在当前 Workspace；请先加入该 Workspace，并重新构建三级索引，然后再查询。”"""
 
 
 def _workspace_l2_system_context(

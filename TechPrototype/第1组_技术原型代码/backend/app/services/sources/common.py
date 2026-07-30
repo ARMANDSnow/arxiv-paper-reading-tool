@@ -42,7 +42,7 @@ class MetadataPage(HTMLParser):
 
 
 def fetch_page(url: str) -> MetadataPage:
-    request = Request(url, headers={"User-Agent": "PaperWiki/0.2 (+metadata import)"})
+    request = Request(url, headers={"User-Agent": "PaperMate/0.3 (+metadata import)"})
     with urlopen(request, timeout=15) as response:
         body = response.read().decode(response.headers.get_content_charset() or "utf-8", errors="replace")
     page = MetadataPage()

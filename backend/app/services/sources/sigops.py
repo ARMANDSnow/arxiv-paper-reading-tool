@@ -215,7 +215,7 @@ def _crossref_candidate(title: str, year: int) -> dict[str, str] | None:
     )
     request = Request(
         f"https://api.crossref.org/works?{params}",
-        headers={"User-Agent": "PaperWiki/0.2 (+SOSP DOI lookup)"},
+        headers={"User-Agent": "PaperMate/0.3 (+SOSP DOI lookup)"},
     )
     try:
         with urlopen(request, timeout=15) as response:
@@ -254,7 +254,7 @@ def _fetch_crossref_candidates(year: int) -> list[dict[str, str]]:
     )
     request = Request(
         f"https://api.crossref.org/works?{params}",
-        headers={"User-Agent": "PaperWiki/0.2 (+SOSP DOI lookup)"},
+        headers={"User-Agent": "PaperMate/0.3 (+SOSP DOI lookup)"},
     )
     try:
         with urlopen(request, timeout=15) as response:
@@ -284,7 +284,7 @@ def _fetch_crossref_candidates(year: int) -> list[dict[str, str]]:
 
 def _fetch_schedule_candidates(base_url: str) -> list[dict[str, str]]:
     schedule_url = f"{base_url}/schedule.html"
-    request = Request(schedule_url, headers={"User-Agent": "PaperWiki/0.2 (+metadata import)"})
+    request = Request(schedule_url, headers={"User-Agent": "PaperMate/0.3 (+metadata import)"})
     try:
         with open_trusted_url(request, allowed_hosts=SIGOPS_PROCEEDINGS_HOSTS, timeout=15) as response:
             html = response.read().decode(response.headers.get_content_charset() or "utf-8", errors="replace")
@@ -312,7 +312,7 @@ def fetch_sigops_papers(
         proceedings_url.strip() or f"{base_url}/accepted.html",
         SIGOPS_PROCEEDINGS_HOSTS,
     )
-    request = Request(url, headers={"User-Agent": "PaperWiki/0.2 (+metadata import)"})
+    request = Request(url, headers={"User-Agent": "PaperMate/0.3 (+metadata import)"})
     try:
         with open_trusted_url(request, allowed_hosts=SIGOPS_PROCEEDINGS_HOSTS, timeout=15) as response:
             html = response.read().decode(response.headers.get_content_charset() or "utf-8", errors="replace")
@@ -320,7 +320,7 @@ def fetch_sigops_papers(
         if proceedings_url.strip() or exc.code != 404:
             raise
         url = f"{base_url}/toc.html"
-        request = Request(url, headers={"User-Agent": "PaperWiki/0.2 (+metadata import)"})
+        request = Request(url, headers={"User-Agent": "PaperMate/0.3 (+metadata import)"})
         with open_trusted_url(request, allowed_hosts=SIGOPS_PROCEEDINGS_HOSTS, timeout=15) as response:
             html = response.read().decode(response.headers.get_content_charset() or "utf-8", errors="replace")
 

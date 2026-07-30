@@ -14,6 +14,7 @@ from backend.app.repositories.workspace_builds import (
     get_workspace_build_job,
 )
 from backend.app.repositories.workspaces import create_workspace
+from backend.app.services.context.indexes import get_current_workspace_context_index
 from backend.app.services.workspace.builds import WorkspaceBuildExecutor
 
 
@@ -117,10 +118,17 @@ def test_executor_completes_workspace_job_without_runtime_relative_imports(
 
     with connect(workspace_build_database) as conn:
         persisted = get_workspace_build_job(conn, str(job["id"]), 1)
+        workspace_id = str(
+            conn.execute(
+                "SELECT id FROM workspaces WHERE owner_user_id = 1"
+            ).fetchone()["id"]
+        )
+        workspace_index = get_current_workspace_context_index(conn, workspace_id, 1)
 
     assert persisted is not None
     assert persisted["status"] == "completed"
     assert persisted["phase"] == "completed"
+    assert workspace_index["status"] == "completed"
 
 
 def test_enqueued_custom_header_spec_is_normalized_and_isolated_from_default(
