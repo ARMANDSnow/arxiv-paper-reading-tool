@@ -12,6 +12,7 @@ from backend.app.repositories.workspaces import create_workspace
 from backend.app.services.agent.runtime import AgentRuntimeLimits, run_agent
 from backend.app.services.agent.tools import AgentToolContext, build_agent_tool_registry
 from backend.app.services.chat_parts import decode_parts, encode_parts, tool_call_part
+from backend.app.services.conversations import build_model_messages, create_thread, prepare_run
 from backend.app.services.context.indexes import build_workspace_context_index
 from backend.tests.fixtures import add_test_paper
 
@@ -301,6 +302,30 @@ def _tiered_context_database(
     return str(workspace["id"]), paper_id
 
 
+def _paper_context_database(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> int:
+    database_path = tmp_path / "paper-context.sqlite3"
+    monkeypatch.setenv("DATABASE_PATH", str(database_path))
+    get_settings.cache_clear()
+    init_db(database_path)
+    with connect(database_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO users(id, name, username, password_hash, is_active)
+            VALUES (1, 'Paper User', 'paper_user', '!', 1)
+            """
+        )
+        paper_id = add_test_paper(
+            conn,
+            source_id="paper-chat.00001",
+            title="Paper Chat Context",
+        )
+        conn.commit()
+    return paper_id
+
+
 def test_workspace_tool_chain_reads_real_l1_l2_l3(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -352,28 +377,124 @@ def test_workspace_tool_chain_reads_real_l1_l2_l3(
         get_settings.cache_clear()
 
 
-def test_paper_tool_chain_requires_l2_before_l3(
+def test_paper_tool_chain_reads_only_the_bound_paper_without_indexes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, paper_id = _tiered_context_database(tmp_path, monkeypatch)
+    paper_id = _paper_context_database(tmp_path, monkeypatch)
     try:
         context = AgentToolContext(session_id="paper-session", user_id=1, paper_id=paper_id)
         registry = build_agent_tool_registry(context, profile="normal")
         paper_ref = f"paper:{paper_id}"
-        assert registry.invoke(
-            "read_paper_section",
-            {"paper_ref": paper_ref, "section_id": "u1"},
-        ) == {"error": "read_paper_index_first"}
+        assert [item["function"]["name"] for item in registry.schemas()] == [
+            "get_current_paper_overview",
+            "read_current_paper_section",
+        ]
+        assert registry.invoke("read_paper_index", {"paper_ref": paper_ref}) == {
+            "error": "unknown_tool"
+        }
+        assert registry.invoke("get_current_paper_overview", {"paper_id": paper_id}) == {
+            "error": "tool_input_invalid"
+        }
 
-        l2 = registry.invoke("read_paper_index", {"paper_ref": paper_ref})
-        assert l2["status"] == "completed"
-        section_id = l2["entries"][0]["section_id"]
-        l3 = registry.invoke(
-            "read_paper_section",
-            {"paper_ref": paper_ref, "section_id": section_id},
+        overview = registry.invoke("get_current_paper_overview", {})
+        assert overview["paper_ref"] == paper_ref
+        assert overview["title"] == "Paper Chat Context"
+        assert overview["abstract"]
+        assert overview["sections"]
+
+        section_id = overview["sections"][0]["section_id"]
+        section = registry.invoke(
+            "read_current_paper_section",
+            {"section_id": section_id},
         )
-        assert l3["content"].startswith("# Tiered Context Paper")
+        assert section["paper_ref"] == paper_ref
+        assert section["content"].startswith("# Paper Chat Context")
+        assert section["source_hash"] == overview["source_hash"]
+        assert registry.invoke(
+            "read_current_paper_section",
+            {"section_id": "missing-section"},
+        ) == {"error": "section_not_found"}
+    finally:
+        get_settings.cache_clear()
+
+
+def test_paper_chat_prompt_includes_trusted_identity_without_full_document(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paper_id = _paper_context_database(tmp_path, monkeypatch)
+    try:
+        with connect() as conn:
+            thread = create_thread(conn, paper_id, user_id=1)
+            run = prepare_run(
+                conn,
+                thread_id=str(thread["id"]),
+                user_message={
+                    "id": "paper-question",
+                    "parent_id": None,
+                    "content": "这篇论文讲什么？",
+                },
+                parent_message_id=None,
+                assistant_message_id="paper-answer",
+                source_message_id=None,
+                user_id=1,
+            )
+            messages = build_model_messages(conn, run)
+
+        system_prompt = str(messages[0]["content"])
+        assert '"paper_ref":"paper:' + str(paper_id) + '"' in system_prompt
+        assert '"title":"Paper Chat Context"' in system_prompt
+        assert "get_current_paper_overview" in system_prompt
+        assert "read_current_paper_section" in system_prompt
+        assert "read_paper_index" not in system_prompt
+        assert "The RAG method retrieves source passages" not in system_prompt
+        assert messages[-1]["content"] == "这篇论文讲什么？"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_current_paper_tools_fail_closed_for_unready_or_inaccessible_paper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paper_id = _paper_context_database(tmp_path, monkeypatch)
+    try:
+        context = AgentToolContext(session_id="paper-session", user_id=1, paper_id=paper_id)
+        registry = build_agent_tool_registry(context, profile="normal")
+        with connect() as conn:
+            conn.execute(
+                "UPDATE paper_documents SET status = 'failed' WHERE paper_id = ?",
+                (paper_id,),
+            )
+            conn.commit()
+        assert registry.invoke("get_current_paper_overview", {}) == {
+            "error": "paper_document_not_ready"
+        }
+
+        with connect() as conn:
+            conn.execute(
+                "UPDATE paper_documents SET status = 'completed' WHERE paper_id = ?",
+                (paper_id,),
+            )
+            conn.execute("UPDATE papers SET source = 'upload' WHERE id = ?", (paper_id,))
+            conn.execute(
+                """
+                INSERT INTO paper_uploads(
+                    paper_id, owner_user_id, visibility, provenance,
+                    moderation_status, original_filename
+                ) VALUES (?, 1, 'private', 'user_upload', 'unreviewed', 'private.pdf')
+                """,
+                (paper_id,),
+            )
+            conn.commit()
+        inaccessible = build_agent_tool_registry(
+            AgentToolContext(session_id="other-user", user_id=2, paper_id=paper_id),
+            profile="normal",
+        )
+        assert inaccessible.invoke("get_current_paper_overview", {}) == {
+            "error": "paper_not_found"
+        }
     finally:
         get_settings.cache_clear()
 

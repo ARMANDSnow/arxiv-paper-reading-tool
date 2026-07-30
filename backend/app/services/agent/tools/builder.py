@@ -6,15 +6,17 @@ from .registry import (
     AgentToolContext,
     AgentToolDefinition,
     AgentToolRegistry,
-    WorkspaceSearchInput,
+    CurrentPaperOverviewInput,
+    CurrentPaperSectionInput,
     ArxivSearchInput,
     PaperReadInput,
     PaperSectionReadInput,
     WorkspaceIndexReadInput,
     SkillLoadInput,
 )
-from .workspace import _workspace_search, _read_workspace_index
+from .workspace import _read_workspace_index
 from .paper import _read_abstract, _read_paper_index, _list_paper_sections, _read_paper_section
+from .current_paper import _get_current_paper_overview, _read_current_paper_section
 from .arxiv import _arxiv_search
 from .skills import _load_skill
 
@@ -26,15 +28,26 @@ def build_agent_tool_registry(
 ) -> AgentToolRegistry:
     registry = AgentToolRegistry(context)
     definitions: list[AgentToolDefinition[Any]] = []
-    if context.workspace_id is not None and context.paper_id is not None:
-        definitions.append(
-            AgentToolDefinition(
-                "search_paper_from_workspace",
-                "Search only papers in the Workspace bound to this conversation. Never searches the global local catalog.",
-                WorkspaceSearchInput,
-                _workspace_search,
-            )
+    if context.paper_id is not None:
+        definitions.extend(
+            [
+                AgentToolDefinition(
+                    "get_current_paper_overview",
+                    "Read metadata, abstract, and the section catalog for the one paper bound to this Paper Chat.",
+                    CurrentPaperOverviewInput,
+                    _get_current_paper_overview,
+                ),
+                AgentToolDefinition(
+                    "read_current_paper_section",
+                    "Read one complete parsed section from the paper bound to this Paper Chat. Use only section IDs returned by get_current_paper_overview.",
+                    CurrentPaperSectionInput,
+                    _read_current_paper_section,
+                ),
+            ]
         )
+        for definition in definitions:
+            registry.register(definition)
+        return registry
     if context.workspace_id is not None:
         definitions.append(
             AgentToolDefinition(
@@ -53,7 +66,7 @@ def build_agent_tool_registry(
                 _arxiv_search,
             )
         )
-    if context.paper_id is not None or context.workspace_id is not None or profile == "deep_research":
+    if context.workspace_id is not None or profile == "deep_research":
         definitions.extend(
             [
                 AgentToolDefinition(

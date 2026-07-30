@@ -30,6 +30,14 @@ class PaperSectionReadInput(PaperReadInput):
     section_id: str = Field(min_length=1, max_length=160)
 
 
+class CurrentPaperOverviewInput(AgentToolInput):
+    pass
+
+
+class CurrentPaperSectionInput(AgentToolInput):
+    section_id: str = Field(min_length=1, max_length=160)
+
+
 class WorkspaceIndexReadInput(AgentToolInput):
     query: str = Field(default="", max_length=500)
     offset: int = Field(default=0, ge=0)
